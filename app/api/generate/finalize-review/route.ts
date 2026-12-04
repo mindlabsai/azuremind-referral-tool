@@ -189,7 +189,6 @@ export async function POST(req: NextRequest) {
 
     let findings = [...deterministic, ...llmFindings].map(withLockedAlternativePreview);
     if (
-      !universalV2 &&
       process.env.ANTHROPIC_API_KEY &&
       findings.some((finding) => !finding.applyHint)
     ) {

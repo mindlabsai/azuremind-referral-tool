@@ -183,7 +183,10 @@ async function invokeCritic(
   const origin = internalApiOrigin(req);
   const res = await fetch(origin + "/api/generate/critic", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      cookie: req.headers.get("cookie") ?? "",
+    },
     body: JSON.stringify({
       sectionType: "formulation",
       draftContent: draft,
@@ -207,7 +210,18 @@ async function invokeCritic(
 
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json()) as AdhdFormulationRequestBody;
+    let body: AdhdFormulationRequestBody;
+    try {
+      body = (await req.json()) as AdhdFormulationRequestBody;
+    } catch {
+      return new Response(
+        JSON.stringify({
+          error:
+            "The formulation request was too large to read. Large scans are left out; generate again.",
+        }),
+        { status: 413, headers: { "Content-Type": "application/json" } }
+      );
+    }
 
     if (!body.prompt || body.prompt.trim().length < 20) {
       return new Response(

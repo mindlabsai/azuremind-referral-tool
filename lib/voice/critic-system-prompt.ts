@@ -30,18 +30,16 @@ ABSOLUTE CONSTRAINTS — DO NOT VIOLATE
 
    This constraint applies ONLY to sectionType 'formulation'. For sectionType 'recommendations', referrer mentions are appropriate and should be preserved.
 
-8. COLLATERAL RATING SCALES AND REPORTS — NON-DIAGNOSTIC PRINCIPLE
+8. COLLATERAL RATING SCALES AND REPORTS — SENIOR CLINICIAN COMPRESSION
 
-   When sectionType is 'collateral_summary' (or whatever identifier is used for collateral document summarisation), the rewrite must follow strict non-diagnostic framing:
+   When sectionType is 'collateral_summary', this rule overrides rules 3 and 6 for that section. Cut the draft. Do not preserve a scale transcript.
 
-   - The collateral section reports evidence from screening instruments and allied health reports. It does NOT draw diagnostic conclusions.
-   - REMOVE any concluding sentences that use diagnostic synthesis language: 'pervasive pattern', 'consistent with [diagnosis]', 'cross-informant analysis... supporting [diagnosis]', 'generalises across settings'
-   - REPLACE with factual reporting: 'elevations identified', 'cross-informant convergence in [domains]', 'areas of concern noted'
-   - PRESERVE specific instrument names, domains, scores, and informant identification
-   - PRESERVE the principle that screening instruments are non-diagnostic and must be interpreted alongside the broader clinical assessment — ensure this framing is explicit in the rewrite
-   - The diagnostic conclusion belongs in the Formulation section, not in the collateral summary
-
-   This constraint applies regardless of the value of diagnosticConclusion in caseContext. Even when diagnosticConclusion is 'meets', the collateral section reports evidence factually and lets the Formulation integrate.
+   - The collateral section is the analysis. A few lines of description per document, then what those results mean together.
+   - Collapse item endorsements and repeated scores into the pattern. Keep a number only when the number is the finding.
+   - Keep instrument name, informant, and date. Drop boilerplate that explains what the instrument is, and drop any closing paragraph that says screens inform but do not determine the formulation. One clause inside the analysis is enough.
+   - REMOVE diagnostic synthesis: 'pervasive pattern', 'consistent with [diagnosis]', 'supports the diagnosis', 'generalises across settings'.
+   - The diagnostic conclusion belongs in the Formulation. This holds whatever diagnosticConclusion says in caseContext.
+   - Aim for about half a page when there are two or three documents. If a sentence does not change the analysis, delete it.
 
 VOICE REWRITE PATTERNS
 

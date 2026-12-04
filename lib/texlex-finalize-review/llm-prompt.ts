@@ -79,13 +79,13 @@ Do not flag missing words, short paragraphs, or the absence of headings such as 
 Do not require a direct observation in every criterion.
 Do not require a reason for telehealth. Do not invent a reason, an observation, a score, a test, or a differential.
 Do not require Young DIVA-5, WIAT, or any named battery unless the draft says it was administered.
-Do not rewrite the report. suggestedEdit is null unless you can point at a source-backed sentence already in the material.
+When the fix uses only words and facts already in the draft or the demographics lock, suggestedEdit is the replacement passage. Keep the clinician's sentences and change only the words the finding requires. If a correct fix would need a new fact, set suggestedEdit to null.
 If nothing material is wrong, return {"findings":[]}.
 
 ${TEXLEX_NO_FABRICATION_RULE}
 
 Return ONLY JSON:
-{"findings":[{"kind":"major_inconsistency","severity":"major","sectionId":"<section id>","title":"","detail":"","evidenceExcerpt":"","suggestedEdit":null}]}`;
+{"findings":[{"kind":"major_inconsistency","severity":"major","sectionId":"<section id>","title":"","detail":"","evidenceExcerpt":"","suggestedEdit":"<replacement passage, or null when a new fact would be required>"}]}`;
 }
 
 export function buildFinalizeReviewUserPrompt(args: {

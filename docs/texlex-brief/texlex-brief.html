@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Texlex</title>
+    <style>
+      @page {
+        size: A4;
+        margin: 0;
+      }
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      html,
+      body {
+        background: #ffffff;
+        color: #1d1d1f;
+        font-family: "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont,
+          "Helvetica Neue", Helvetica, Arial, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+        font-feature-settings: "kern" 1, "liga" 1;
+      }
+
+      .page {
+        width: 210mm;
+        height: 297mm;
+        padding: 26mm 26mm 28mm;
+        position: relative;
+        page-break-after: always;
+        overflow: hidden;
+        background: #ffffff;
+      }
+
+      .page:last-child {
+        page-break-after: auto;
+      }
+
+      .mark {
+        width: 36px;
+        height: 36px;
+        display: block;
+      }
+
+      .eyebrow {
+        margin-top: 48px;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.22em;
+        text-transform: uppercase;
+        color: #6e6e73;
+      }
+
+      h1 {
+        margin-top: 18px;
+        font-size: 56px;
+        line-height: 1.02;
+        font-weight: 600;
+        letter-spacing: -0.035em;
+        color: #1d1d1f;
+      }
+
+      .lede {
+        margin-top: 28px;
+        max-width: 138mm;
+        font-size: 21px;
+        line-height: 1.45;
+        font-weight: 400;
+        letter-spacing: -0.015em;
+        color: #1d1d1f;
+      }
+
+      .divider {
+        margin: 36px 0 0;
+        width: 28px;
+        height: 1px;
+        background: #1d1d1f;
+        opacity: 0.28;
+        border: 0;
+      }
+
+      .section {
+        margin-top: 34px;
+      }
+
+      .section h2 {
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+        color: #6e6e73;
+        margin-bottom: 12px;
+      }
+
+      .section p {
+        font-size: 15.5px;
+        line-height: 1.55;
+        letter-spacing: -0.01em;
+        color: #1d1d1f;
+        max-width: 148mm;
+      }
+
+      .section p + p {
+        margin-top: 14px;
+      }
+
+      .footer {
+        position: absolute;
+        left: 26mm;
+        right: 26mm;
+        bottom: 18mm;
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        font-size: 10px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: #86868b;
+      }
+
+      /* Page 2 */
+      .page-title {
+        margin-top: 8px;
+        font-size: 32px;
+        font-weight: 600;
+        letter-spacing: -0.03em;
+        line-height: 1.15;
+      }
+
+      .grid {
+        margin-top: 28px;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 22px 28px;
+      }
+
+      .card {
+        padding-top: 4px;
+      }
+
+      .card h3 {
+        font-size: 16px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        margin-bottom: 8px;
+        color: #1d1d1f;
+      }
+
+      .card p {
+        font-size: 13.5px;
+        line-height: 1.5;
+        letter-spacing: -0.01em;
+        color: #424245;
+      }
+
+      .list {
+        margin-top: 16px;
+        list-style: none;
+      }
+
+      .list li {
+        position: relative;
+        padding: 11px 0;
+        border-top: 1px solid rgba(0, 0, 0, 0.08);
+        font-size: 14px;
+        line-height: 1.42;
+        letter-spacing: -0.01em;
+        color: #1d1d1f;
+      }
+
+      .list li:last-child {
+        border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+      }
+
+      .list strong {
+        font-weight: 600;
+        display: inline;
+      }
+
+      .list span {
+        color: #6e6e73;
+        font-weight: 400;
+      }
+
+      .closing {
+        margin-top: 28px;
+        margin-bottom: 18mm;
+        max-width: 145mm;
+        font-size: 17px;
+        line-height: 1.4;
+        letter-spacing: -0.02em;
+        font-weight: 500;
+        color: #1d1d1f;
+      }
+
+      .who-grid {
+        margin-top: 22px;
+        display: grid;
+        gap: 0;
+      }
+
+      .who-row {
+        display: grid;
+        grid-template-columns: 42mm 1fr;
+        gap: 16px;
+        padding: 12px 0;
+        border-top: 1px solid rgba(0, 0, 0, 0.08);
+      }
+
+      .who-row:last-child {
+        border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+      }
+
+      .who-row dt {
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: #6e6e73;
+        padding-top: 2px;
+      }
+
+      .who-row dd {
+        font-size: 14.5px;
+        line-height: 1.45;
+        letter-spacing: -0.01em;
+        color: #1d1d1f;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- PAGE 1 -->
+    <section class="page">
+      <img class="mark" src="../../public/tx-mark-black.svg" alt="Texlex" />
+
+      <p class="eyebrow">Product brief</p>
+      <h1>Texlex</h1>
+      <p class="lede">
+        Clinical software for neurodevelopmental assessment — from referral to a finished report,
+        without taking judgment away from the clinician.
+      </p>
+      <hr class="divider" />
+
+      <div class="section">
+        <h2>What it is</h2>
+        <p>
+          Texlex is a clinician-facing operating layer for autism and ADHD assessment pathways.
+          It connects inbound referral, structured clinical work, draft generation, review, and
+          outbound reporting into one continuous desk.
+        </p>
+        <p>
+          It is not a chatbot that writes diagnoses. It is infrastructure that keeps evidence,
+          criteria, and prose aligned while the clinician decides.
+        </p>
+      </div>
+
+      <div class="section">
+        <h2>Why it exists</h2>
+        <p>
+          High-quality developmental assessment is limited less by clinical skill than by
+          fragmentation. Referrals arrive as PDFs and email. Notes live in one place. Criteria in
+          another. The finished report is assembled late, under time pressure, often by hand.
+        </p>
+        <p>
+          That friction slows families, burns clinician capacity, and introduces avoidable
+          inconsistency. Texlex exists to collapse that path into a single, disciplined workflow —
+          so expertise is spent on the child, not on re-typing the file.
+        </p>
+      </div>
+
+      <div class="footer">
+        <span>Texlex · Confidential</span>
+        <span>1 / 2</span>
+      </div>
+    </section>
+
+    <!-- PAGE 2 -->
+    <section class="page">
+      <img class="mark" src="../../public/tx-mark-black.svg" alt="" />
+      <h2 class="page-title" style="margin-top: 36px">What it does</h2>
+      <p style="margin-top: 14px; max-width: 148mm; font-size: 15.5px; line-height: 1.55; letter-spacing: -0.01em; color: #1d1d1f">
+        End to end, Texlex supports the work already done in clinic — with sharper structure and
+        less administrative drag.
+      </p>
+
+      <ul class="list">
+        <li>
+          <strong>Referral intake.</strong>
+          <span>
+            Reads inbound referrals, extracts what matters, and prepares the case for booking and
+            assessment.
+          </span>
+        </li>
+        <li>
+          <strong>Session capture.</strong>
+          <span>
+            Loads the patient from the practice calendar, supports live scribing, and keeps
+            demographics and collateral with the draft.
+          </span>
+        </li>
+        <li>
+          <strong>Structured assessment.</strong>
+          <span>
+            Guides ASD and ADHD pathways — including DSM criteria work and Young DIVA-5
+            administration — with clear clinician locks.
+          </span>
+        </li>
+        <li>
+          <strong>Draft with authority retained.</strong>
+          <span>
+            Generates section prose from notes and evidence. The clinician edits, overrides, and
+            owns every clinical statement.
+          </span>
+        </li>
+        <li>
+          <strong>Review and send.</strong>
+          <span>
+            Checks the draft against pathway requirements, then produces the final PDF and
+            clinician letters for delivery.
+          </span>
+        </li>
+      </ul>
+
+      <div class="section" style="margin-top: 28px">
+        <h2>Who it is for</h2>
+        <dl class="who-grid">
+          <div class="who-row">
+            <dt>Clinicians</dt>
+            <dd>
+              Registered psychologists and assessors running autism and ADHD pathways who need
+              speed without sacrificing clinical control.
+            </dd>
+          </div>
+          <div class="who-row">
+            <dt>Clinics</dt>
+            <dd>
+              Solo and small-group practices that want referral-to-report continuity without
+              stitching together email, Word, and practice software by hand.
+            </dd>
+          </div>
+          <div class="who-row">
+            <dt>Not for</dt>
+            <dd>
+              Consumer self-diagnosis, unsupervised autonomous reporting, or replacing a
+              registered clinician’s opinion.
+            </dd>
+          </div>
+        </dl>
+      </div>
+
+      <p class="closing">
+        Opinion stays with the clinician.<br />
+        Texlex removes everything that gets in the way.
+      </p>
+
+      <div class="footer">
+        <span>Texlex · Confidential</span>
+        <span>2 / 2</span>
+      </div>
+    </section>
+  </body>
+</html>

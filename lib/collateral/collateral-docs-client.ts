@@ -141,22 +141,68 @@ export function buildCollateralManifestForApi(docs: CollateralDoc[]): string {
   return `Collateral upload manifest:\n${lines.join("\n")}`;
 }
 
+/** 12 MB of PDF bytes. The request proxy accepts a 48 MB JSON body. */
+export const COLLATERAL_PDF_MAX_BASE64_CHARS = 16_000_000;
+/** 24 MB of PDF bytes across the pack. */
+export const COLLATERAL_PDF_MAX_TOTAL_BASE64_CHARS = 32_000_000;
+
+export type CollateralPdfAttachment = {
+  id: string;
+  filename: string;
+  category: string;
+  data: string;
+};
+
+export type OmittedCollateralDocument = {
+  id: string;
+  filename: string;
+  reason: string;
+};
+
+export function limitCollateralPdfDocuments<T extends { id: string; filename: string; data: string }>(
+  docs: T[]
+): { included: T[]; omitted: OmittedCollateralDocument[] } {
+  const included: T[] = [];
+  const omitted: OmittedCollateralDocument[] = [];
+  let total = 0;
+  for (const doc of docs) {
+    const data = doc.data.replace(/\s+/g, "");
+    const filename = doc.filename.trim() || "Collateral PDF";
+    if (data.length > COLLATERAL_PDF_MAX_BASE64_CHARS) {
+      omitted.push({
+        id: doc.id,
+        filename,
+        reason: "larger than 12 MB, so it is left out of generation",
+      });
+      continue;
+    }
+    if (total + data.length > COLLATERAL_PDF_MAX_TOTAL_BASE64_CHARS) {
+      omitted.push({
+        id: doc.id,
+        filename,
+        reason: "left out so the generate request stays a reliable size",
+      });
+      continue;
+    }
+    total += data.length;
+    included.push({ ...doc, data });
+  }
+  return { included, omitted };
+}
+
+export function formatOmittedCollateralNotice(omitted: OmittedCollateralDocument[]): string {
+  if (!omitted.length) return "";
+  const names = omitted.map((doc) => doc.filename).join(", ");
+  return `These files were not sent to generation: ${names}. The rest of the report still generates.`;
+}
+
 export function buildCollateralPdfPayload(docs: CollateralDoc[]): {
-  collateralPdfDocuments: Array<{
-    id: string;
-    filename: string;
-    category: string;
-    data: string;
-  }>;
+  collateralPdfDocuments: CollateralPdfAttachment[];
   unsupportedCollateralDocuments: Array<{ id: string; filename: string; mimeType: string }>;
   pendingCollateralDocuments: Array<{ id: string; filename: string }>;
+  omittedCollateralDocuments: OmittedCollateralDocument[];
 } {
-  const collateralPdfDocuments: Array<{
-    id: string;
-    filename: string;
-    category: string;
-    data: string;
-  }> = [];
+  const ready: CollateralPdfAttachment[] = [];
   const unsupportedCollateralDocuments: Array<{ id: string; filename: string; mimeType: string }> =
     [];
   const pendingCollateralDocuments: Array<{ id: string; filename: string }> = [];
@@ -164,7 +210,7 @@ export function buildCollateralPdfPayload(docs: CollateralDoc[]): {
   for (const doc of docs) {
     if (isCollateralPdfDoc(doc)) {
       if (doc.extractionStatus === "ready" && doc.pdfBase64) {
-        collateralPdfDocuments.push({
+        ready.push({
           id: doc.id,
           filename: doc.filename,
           category: doc.category,
@@ -182,10 +228,13 @@ export function buildCollateralPdfPayload(docs: CollateralDoc[]): {
     }
   }
 
+  const { included, omitted } = limitCollateralPdfDocuments(ready);
+
   return {
-    collateralPdfDocuments,
+    collateralPdfDocuments: included,
     unsupportedCollateralDocuments,
     pendingCollateralDocuments,
+    omittedCollateralDocuments: omitted,
   };
 }
 

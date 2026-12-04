@@ -13,6 +13,7 @@ import { Loader2 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { ExpandingTextarea } from "@/components/expanding-textarea";
 import { cn } from "@/lib/utils";
 import {
   TexlexReportHeader,
@@ -66,7 +67,17 @@ import type { PatientDetails as AsdPatientDetails } from "../../asd-engine/repor
 import {
   buildCollateralManifestForApi,
   buildCollateralPdfPayload,
+  formatOmittedCollateralNotice,
 } from "@/lib/collateral/collateral-docs-client";
+import {
+  collateralDocNeedsPdfBytes,
+  importClinikoAttachmentsIntoCollateral,
+  mergeImportedCollateralDocs,
+} from "@/lib/collateral/import-cliniko-attachments";
+import {
+  extractClientDemographicsFromNotes,
+  fillEmptyClientFields,
+} from "@/lib/client-demographics-from-notes";
 import { TEXLEX_LIMITATIONS } from "@/app/asd-engine/report/constants/texlexBoilerplate";
 import {
   resolveTexlexPublicAsset,
@@ -209,6 +220,17 @@ const BACKGROUND_SUBLABELS: Record<string, string> = {
 };
 
 const PROSE_FIELD_CLASS = "min-h-[96px] text-[15px] leading-relaxed";
+
+const SECTION_ANCHOR: Record<string, string> = {
+  "collateral-summary": "collateral",
+  formulation: "clinical-formulation",
+};
+
+function scrollReportSectionIntoView(sectionId: string) {
+  if (typeof document === "undefined") return;
+  const anchor = document.getElementById(SECTION_ANCHOR[sectionId] ?? sectionId);
+  anchor?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
 
 const RECOMMENDATIONS_SECTION = {
   id: "recommendations",
@@ -378,7 +400,8 @@ async function streamSse(
   url: string,
   body: Record<string, unknown>,
   onDelta: (delta: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onReplace?: (text: string) => void
 ): Promise<void> {
   const response = await fetch(url, {
     method: "POST",
@@ -416,8 +439,17 @@ async function streamSse(
       const data = line.slice(6).trim();
       if (data === "[DONE]") return;
       try {
-        const parsed = JSON.parse(data) as { delta?: string; error?: string };
+        const parsed = JSON.parse(data) as {
+          delta?: string;
+          error?: string;
+          content?: string;
+          replaceContent?: boolean;
+        };
         if (parsed.error) throw new Error(parsed.error);
+        if (typeof parsed.content === "string" && onReplace) {
+          onReplace(parsed.content);
+          continue;
+        }
         if (typeof parsed.delta === "string" && parsed.delta.length) {
           onDelta(parsed.delta);
         }
@@ -852,10 +884,12 @@ export default function AdhdReportPage() {
   const [sectionTexts, setSectionTexts] = useState<Record<SectionId, string>>(emptySectionTexts);
   const [sectionGenerating, setSectionGenerating] =
     useState<Record<SectionId, boolean>>(emptySectionGenerating);
-  /** Aborts in-flight section / formulation / recommendations generation. */
-  const generateAbortRef = useRef<AbortController | null>(null);
-  /** Bumped on reset (before abort) and at each generate start; writers check via applyIfCurrent. */
+  /** Bumped on reset / patient switch so in-flight writers cannot land on a cleared report. */
   const genSessionRef = useRef(0);
+  /** One in-flight request per section. Starting formulation must not cancel recommendations. */
+  const targetAbortRef = useRef<Record<string, AbortController>>({});
+  const targetTokenRef = useRef<Record<string, number>>({});
+  const targetTokenSeqRef = useRef(0);
   /** Bumped on reset and at Generate-all start; stops the bulk loop from continuing after a wipe. */
   const bulkRunRef = useRef(0);
   const lastHydratedPatientIdRef = useRef<string | null>(null);
@@ -869,13 +903,29 @@ export default function AdhdReportPage() {
     return true;
   }, []);
 
-  const beginGenerateSession = useCallback((): { session: number; signal: AbortSignal } => {
-    // Close the gate first so any mid-flight handler from the prior session cannot write.
-    const session = ++genSessionRef.current;
-    generateAbortRef.current?.abort();
+  const beginTargetRequest = useCallback((key: string): { session: number; token: number; signal: AbortSignal } => {
+    targetAbortRef.current[key]?.abort();
     const controller = new AbortController();
-    generateAbortRef.current = controller;
-    return { session, signal: controller.signal };
+    targetAbortRef.current[key] = controller;
+    const token = ++targetTokenSeqRef.current;
+    targetTokenRef.current[key] = token;
+    return { session: genSessionRef.current, token, signal: controller.signal };
+  }, []);
+
+  const applyIfTarget = useCallback(
+    (session: number, key: string, token: number, fn: () => void): boolean => {
+      if (genSessionRef.current !== session) return false;
+      if (targetTokenRef.current[key] !== token) return false;
+      fn();
+      return true;
+    },
+    []
+  );
+
+  const abortAllGeneration = useCallback(() => {
+    genSessionRef.current += 1;
+    for (const controller of Object.values(targetAbortRef.current)) controller.abort();
+    targetAbortRef.current = {};
   }, []);
 
   const [divaState, setDivaState] = useState<DivaState>("not-administered");
@@ -981,17 +1031,23 @@ export default function AdhdReportPage() {
     ]
   );
 
+  const reportedClient = useMemo(
+    () => fillEmptyClientFields(patientDetails, extractClientDemographicsFromNotes(rawNotes)),
+    [patientDetails, rawNotes]
+  );
+  const reportedDetails = reportedClient.next;
+
   const input = useMemo<AdhdClinicianInput>(
     () => ({
-      childName: patientDetails.clientName || "the child",
-      ageYears: ageYearsFromDob(patientDetails.dob),
-      chronologicalAgeLabel: chronologicalAgeLabel(patientDetails.dob),
-      yearLevel: patientDetails.yearLevel,
-      school: patientDetails.school,
-      parent1: patientDetails.parent1,
-      parent2: patientDetails.parent2,
-      parent1Relationship: patientDetails.parent1Relationship,
-      parent2Relationship: patientDetails.parent2Relationship,
+      childName: reportedDetails.clientName || "the child",
+      ageYears: ageYearsFromDob(reportedDetails.dob),
+      chronologicalAgeLabel: chronologicalAgeLabel(reportedDetails.dob),
+      yearLevel: reportedDetails.yearLevel,
+      school: reportedDetails.school,
+      parent1: reportedDetails.parent1,
+      parent2: reportedDetails.parent2,
+      parent1Relationship: reportedDetails.parent1Relationship,
+      parent2Relationship: reportedDetails.parent2Relationship,
       attendingParents,
       assessmentDate,
       assessmentModality: modalityLabel(assessmentModality),
@@ -1006,14 +1062,14 @@ export default function AdhdReportPage() {
       mentalHealthGreenLight,
     }),
     [
-      patientDetails.clientName,
-      patientDetails.dob,
-      patientDetails.yearLevel,
-      patientDetails.school,
-      patientDetails.parent1,
-      patientDetails.parent2,
-      patientDetails.parent1Relationship,
-      patientDetails.parent2Relationship,
+      reportedDetails.clientName,
+      reportedDetails.dob,
+      reportedDetails.yearLevel,
+      reportedDetails.school,
+      reportedDetails.parent1,
+      reportedDetails.parent2,
+      reportedDetails.parent1Relationship,
+      reportedDetails.parent2Relationship,
       attendingParents,
       assessmentDate,
       assessmentModality,
@@ -1055,32 +1111,37 @@ export default function AdhdReportPage() {
 
   const generationBody = useMemo(
     () => ({
-      clientName: patientDetails.clientName,
-      pronouns: patientDetails.pronouns,
-      chronologicalAge: chronologicalAgeLabel(patientDetails.dob),
-      yearLevel: patientDetails.yearLevel,
-      school: patientDetails.school,
-      parent1: patientDetails.parent1,
-      parent2: patientDetails.parent2,
-      parent1Relationship: patientDetails.parent1Relationship,
-      parent2Relationship: patientDetails.parent2Relationship,
+      clientName: reportedDetails.clientName,
+      pronouns: reportedDetails.pronouns,
+      chronologicalAge: chronologicalAgeLabel(reportedDetails.dob),
+      yearLevel: reportedDetails.yearLevel,
+      school: reportedDetails.school,
+      parent1: reportedDetails.parent1,
+      parent2: reportedDetails.parent2,
+      parent1Relationship: reportedDetails.parent1Relationship,
+      parent2Relationship: reportedDetails.parent2Relationship,
       attendingParents,
       assessmentDate,
       assessmentModality: modalityLabel(assessmentModality),
-      dob: patientDetails.dob,
+      dob: reportedDetails.dob,
       rawNotes,
-      ...collateralPayload,
+      collateralContent: [
+        collateralPayload.collateralContent,
+        formatOmittedCollateralNotice(collateralPayload.omittedCollateralDocuments),
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
     }),
     [
-      patientDetails.clientName,
-      patientDetails.pronouns,
-      patientDetails.dob,
-      patientDetails.yearLevel,
-      patientDetails.school,
-      patientDetails.parent1,
-      patientDetails.parent2,
-      patientDetails.parent1Relationship,
-      patientDetails.parent2Relationship,
+      reportedDetails.clientName,
+      reportedDetails.pronouns,
+      reportedDetails.dob,
+      reportedDetails.yearLevel,
+      reportedDetails.school,
+      reportedDetails.parent1,
+      reportedDetails.parent2,
+      reportedDetails.parent1Relationship,
+      reportedDetails.parent2Relationship,
       attendingParents,
       assessmentDate,
       assessmentModality,
@@ -1091,15 +1152,15 @@ export default function AdhdReportPage() {
 
   const clinicianLock = useMemo(
     () => ({
-      childName: patientDetails.clientName,
-      chronologicalAge: chronologicalAgeLabel(patientDetails.dob),
-      ageYears: ageYearsFromDob(patientDetails.dob),
-      yearLevel: patientDetails.yearLevel,
-      school: patientDetails.school,
-      parent1: patientDetails.parent1,
-      parent2: patientDetails.parent2,
-      parent1Relationship: patientDetails.parent1Relationship,
-      parent2Relationship: patientDetails.parent2Relationship,
+      childName: reportedDetails.clientName,
+      chronologicalAge: chronologicalAgeLabel(reportedDetails.dob),
+      ageYears: ageYearsFromDob(reportedDetails.dob),
+      yearLevel: reportedDetails.yearLevel,
+      school: reportedDetails.school,
+      parent1: reportedDetails.parent1,
+      parent2: reportedDetails.parent2,
+      parent1Relationship: reportedDetails.parent1Relationship,
+      parent2Relationship: reportedDetails.parent2Relationship,
       attendingParents,
       assessmentDate,
       assessmentModality: modalityLabel(assessmentModality),
@@ -1119,14 +1180,14 @@ export default function AdhdReportPage() {
       threshold: pipeline.presentation.threshold,
     }),
     [
-      patientDetails.clientName,
-      patientDetails.dob,
-      patientDetails.yearLevel,
-      patientDetails.school,
-      patientDetails.parent1,
-      patientDetails.parent2,
-      patientDetails.parent1Relationship,
-      patientDetails.parent2Relationship,
+      reportedDetails.clientName,
+      reportedDetails.dob,
+      reportedDetails.yearLevel,
+      reportedDetails.school,
+      reportedDetails.parent1,
+      reportedDetails.parent2,
+      reportedDetails.parent1Relationship,
+      reportedDetails.parent2Relationship,
       attendingParents,
       assessmentDate,
       assessmentModality,
@@ -1142,46 +1203,148 @@ export default function AdhdReportPage() {
     ]
   );
 
-  const generateSection = useCallback(
-    async (sectionId: SectionId, route: string) => {
-      const { session, signal } = beginGenerateSession();
+  const collateralDocsRef = useRef(collateralDocs);
+  const collateralLoadRef = useRef<Promise<CollateralDoc[]> | null>(null);
+  useEffect(() => {
+    collateralDocsRef.current = collateralDocs;
+  }, [collateralDocs]);
 
-      applyIfCurrent(session, () => {
+  const ensureCollateralDocsForGenerate = useCallback(async (): Promise<CollateralDoc[]> => {
+    if (collateralLoadRef.current) return collateralLoadRef.current;
+    const run = (async () => {
+      const docs = collateralDocsRef.current;
+      const patientId = cliniko?.patientId?.trim();
+      if (!patientId || !docs.some(collateralDocNeedsPdfBytes)) return docs;
+      setClinikoNotice("Loading collateral files before generation.");
+      try {
+        const result = await importClinikoAttachmentsIntoCollateral({
+          patientId,
+          existingDocs: docs,
+          asrsOnly: false,
+        });
+        if (!result.additions.length) return collateralDocsRef.current;
+        const merged = mergeImportedCollateralDocs(collateralDocsRef.current, result.additions);
+        collateralDocsRef.current = merged;
+        setCollateralDocs(merged);
+        return merged;
+      } catch (err) {
+        console.warn("[Texlex] Could not load Cliniko collateral PDFs before generate:", err);
+        return collateralDocsRef.current;
+      }
+    })().finally(() => {
+      collateralLoadRef.current = null;
+    });
+    collateralLoadRef.current = run;
+    return run;
+  }, [cliniko?.patientId]);
+
+  const publishReportedClientDetails = useCallback(
+    (notes: string = rawNotes) => {
+      const result =
+        notes === rawNotes
+          ? reportedClient
+          : fillEmptyClientFields(patientDetails, extractClientDemographicsFromNotes(notes));
+      if (!result.filled.length) return "";
+      touch();
+      setPatientDetails(result.next);
+      return `Filled from the raw notes: ${result.filled.join(", ")}.`;
+    },
+    [patientDetails, rawNotes, reportedClient, touch]
+  );
+
+  const generateSection = useCallback(
+    async (sectionId: SectionId, route: string): Promise<string | null> => {
+      const detailsNote = publishReportedClientDetails();
+      let collateralRequest: ReturnType<typeof buildCollateralPdfPayload> | null = null;
+      let collateralDocsForRequest = collateralDocsRef.current;
+      scrollReportSectionIntoView(sectionId);
+      if (sectionId === "collateral-summary") {
         setSectionGenerating((prev) => ({ ...prev, [sectionId]: true }));
-        setSectionTexts((prev) => ({ ...prev, [sectionId]: "" }));
+        collateralDocsForRequest = await ensureCollateralDocsForGenerate();
+        collateralRequest = buildCollateralPdfPayload(collateralDocsForRequest);
+        if (
+          collateralRequest.pendingCollateralDocuments.length > 0 &&
+          collateralRequest.collateralPdfDocuments.length === 0
+        ) {
+          const names = collateralRequest.pendingCollateralDocuments
+            .map((doc) => doc.filename)
+            .join(", ");
+          const message = `Collateral files are listed but not loaded (${names}). Generation did not start.`;
+          setSectionGenerating((prev) => ({ ...prev, [sectionId]: false }));
+          setClinikoNotice(message);
+          return message;
+        }
+      }
+      const { session, token, signal } = beginTargetRequest(sectionId);
+      const live = (fn: () => void) => applyIfTarget(session, sectionId, token, fn);
+      const body =
+        sectionId === "collateral-summary" && collateralRequest
+          ? {
+              ...generationBody,
+              collateralContent: [
+                buildCollateralManifestForApi(collateralDocsForRequest),
+                formatOmittedCollateralNotice(collateralRequest.omittedCollateralDocuments),
+              ]
+                .filter(Boolean)
+                .join("\n\n"),
+              collateralPdfDocuments: collateralRequest.collateralPdfDocuments,
+              unsupportedCollateralDocuments: collateralRequest.unsupportedCollateralDocuments,
+              pendingCollateralDocuments: collateralRequest.pendingCollateralDocuments,
+            }
+          : generationBody;
+
+      live(() => {
+        setSectionGenerating((prev) => ({ ...prev, [sectionId]: true }));
+        if (sectionId === "collateral-summary" && collateralRequest) {
+          const note = formatOmittedCollateralNotice(collateralRequest.omittedCollateralDocuments);
+          const combined = [detailsNote, note].filter(Boolean).join(" ");
+          if (combined) setClinikoNotice(combined);
+        } else if (detailsNote) {
+          setClinikoNotice(detailsNote);
+        }
       });
 
+      let started = false;
       try {
         await streamSse(
           route,
-          generationBody,
+          body,
           (delta) => {
-            applyIfCurrent(session, () => {
+            const wrote = live(() => {
               setSectionTexts((prev) => ({
                 ...prev,
-                [sectionId]: prev[sectionId] + delta,
+                [sectionId]: started ? prev[sectionId] + delta : delta,
               }));
             });
+            if (wrote) started = true;
           },
-          signal
+          signal,
+          (finalText) => {
+            const wrote = live(() => {
+              setSectionTexts((prev) => ({ ...prev, [sectionId]: finalText }));
+            });
+            if (wrote) started = true;
+          }
         );
+        return null;
       } catch (err) {
-        if (signal.aborted) return;
+        if (signal.aborted) return null;
         const message = err instanceof Error ? err.message : "Generation failed";
-        applyIfCurrent(session, () => {
-          setSectionTexts((prev) => ({
-            ...prev,
-            [sectionId]: prev[sectionId] || message,
-          }));
-        });
+        live(() => setClinikoNotice(message));
+        return message;
       } finally {
-        // Busy-flag clear is best-effort for this session; reset clears flags directly.
-        applyIfCurrent(session, () => {
+        live(() => {
           setSectionGenerating((prev) => ({ ...prev, [sectionId]: false }));
         });
       }
     },
-    [applyIfCurrent, beginGenerateSession, generationBody]
+    [
+      applyIfTarget,
+      beginTargetRequest,
+      ensureCollateralDocsForGenerate,
+      generationBody,
+      publishReportedClientDetails,
+    ]
   );
 
   const [sessionSectionsGenerating, setSessionSectionsGenerating] = useState(false);
@@ -1204,17 +1367,38 @@ export default function AdhdReportPage() {
       touch();
       setRawNotes(mergedNotes);
 
+      const fromTranscript = fillEmptyClientFields(
+        patientDetails,
+        extractClientDemographicsFromNotes(mergedNotes)
+      );
+      if (fromTranscript.filled.length) {
+        touch();
+        setPatientDetails(fromTranscript.next);
+      }
+      const filledDetails = fromTranscript.next;
       const body = {
         ...generationBody,
         rawNotes: mergedNotes,
+        clientName: filledDetails.clientName,
+        pronouns: filledDetails.pronouns,
+        chronologicalAge: chronologicalAgeLabel(filledDetails.dob),
+        yearLevel: filledDetails.yearLevel,
+        school: filledDetails.school,
+        parent1: filledDetails.parent1,
+        parent2: filledDetails.parent2,
+        parent1Relationship: filledDetails.parent1Relationship,
+        parent2Relationship: filledDetails.parent2Relationship,
+        dob: filledDetails.dob,
       };
 
-      const { session, signal } = beginGenerateSession();
+      const batch = beginTargetRequest("session-narrative");
       setSessionSectionsGenerating(true);
       try {
         for (const section of SESSION_NARRATIVE_SECTIONS) {
-          if (signal.aborted) return;
-          applyIfCurrent(session, () => {
+          if (batch.signal.aborted || genSessionRef.current !== batch.session) return;
+          const { session, token, signal } = beginTargetRequest(section.id);
+          const live = (fn: () => void) => applyIfTarget(session, section.id, token, fn);
+          live(() => {
             setSectionGenerating((prev) => ({ ...prev, [section.id]: true }));
             setSectionTexts((prev) => ({ ...prev, [section.id]: "" }));
           });
@@ -1223,7 +1407,7 @@ export default function AdhdReportPage() {
               section.route,
               body,
               (delta) => {
-                applyIfCurrent(session, () => {
+                live(() => {
                   setSectionTexts((prev) => ({
                     ...prev,
                     [section.id]: prev[section.id] + delta,
@@ -1233,23 +1417,39 @@ export default function AdhdReportPage() {
               signal
             );
           } finally {
-            applyIfCurrent(session, () => {
+            live(() => {
               setSectionGenerating((prev) => ({ ...prev, [section.id]: false }));
             });
           }
         }
       } finally {
-        applyIfCurrent(session, () => setSessionSectionsGenerating(false));
+        applyIfTarget(batch.session, "session-narrative", batch.token, () =>
+          setSessionSectionsGenerating(false)
+        );
       }
     },
-    [applyIfCurrent, beginGenerateSession, generationBody, rawNotes, touch]
+    [applyIfTarget, beginTargetRequest, generationBody, patientDetails, rawNotes, touch]
   );
 
-  const generateFormulation = useCallback(async () => {
-    const { session, signal } = beginGenerateSession();
-    applyIfCurrent(session, () => {
+  const generateFormulation = useCallback(async (): Promise<string | null> => {
+    scrollReportSectionIntoView("formulation");
+    const detailsNote = publishReportedClientDetails();
+    const docs = await ensureCollateralDocsForGenerate();
+    const formulationCollateral = buildCollateralPdfPayload(docs);
+    const { session, token, signal } = beginTargetRequest("formulation");
+    const live = (fn: () => void) => applyIfTarget(session, "formulation", token, fn);
+    live(() => {
       setFormulationGenerating(true);
-      setFormulation("");
+      const note = formatOmittedCollateralNotice(formulationCollateral.omittedCollateralDocuments);
+      const pending =
+        formulationCollateral.pendingCollateralDocuments.length > 0 &&
+        formulationCollateral.collateralPdfDocuments.length === 0
+          ? `Collateral files are listed but not loaded (${formulationCollateral.pendingCollateralDocuments
+              .map((doc) => doc.filename)
+              .join(", ")}).`
+          : "";
+      const combined = [detailsNote, pending, note].filter(Boolean).join(" ");
+      if (combined) setClinikoNotice(combined);
     });
     try {
       const res = await fetch("/api/generate/adhd-formulation", {
@@ -1257,10 +1457,10 @@ export default function AdhdReportPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: pipeline.formulationPrompt,
-          clientName: patientDetails.clientName,
+          clientName: reportedDetails.clientName,
           rawNotes,
           clinicianLock,
-          ...collateralPayload,
+          ...formulationCollateral,
         }),
         signal,
       });
@@ -1269,25 +1469,27 @@ export default function AdhdReportPage() {
         throw new Error(data.error || "Formulation generation failed");
       }
       if (data.text) {
-        applyIfCurrent(session, () => setFormulation(data.text!));
+        live(() => setFormulation(data.text!));
       }
+      return null;
     } catch (err) {
-      if (signal.aborted) return;
-      if (err instanceof DOMException && err.name === "AbortError") return;
-      if (err instanceof Error && err.name === "AbortError") return;
-      applyIfCurrent(session, () => {
-        setFormulation(err instanceof Error ? err.message : "Formulation generation failed");
-      });
+      if (signal.aborted) return null;
+      if (err instanceof DOMException && err.name === "AbortError") return null;
+      if (err instanceof Error && err.name === "AbortError") return null;
+      const message = err instanceof Error ? err.message : "Formulation generation failed";
+      live(() => setClinikoNotice(message));
+      return message;
     } finally {
-      applyIfCurrent(session, () => setFormulationGenerating(false));
+      live(() => setFormulationGenerating(false));
     }
   }, [
-    applyIfCurrent,
-    beginGenerateSession,
+    applyIfTarget,
+    beginTargetRequest,
     clinicianLock,
-    collateralPayload,
+    ensureCollateralDocsForGenerate,
     pipeline.formulationPrompt,
-    patientDetails.clientName,
+    publishReportedClientDetails,
+    reportedDetails.clientName,
     rawNotes,
   ]);
 
@@ -1312,20 +1514,21 @@ export default function AdhdReportPage() {
     });
   }, [applyIfCurrent, pipeline.recommendations, touch]);
 
-  const generateRecommendationsFromNotes = useCallback(async () => {
+  const generateRecommendationsFromNotes = useCallback(async (): Promise<string | null> => {
+    scrollReportSectionIntoView("recommendations");
+    const detailsNote = publishReportedClientDetails();
     if (rawNotes.trim().length < 20) {
-      setClinikoNotice(
-        "Raw clinical notes need at least 20 characters before generating recommendations."
-      );
-      return;
+      const message = "Raw clinical notes need at least 20 characters before generating recommendations.";
+      setClinikoNotice(message);
+      return message;
     }
-    const { session, signal } = beginGenerateSession();
-    applyIfCurrent(session, () => {
+    const { session, token, signal } = beginTargetRequest("recommendations");
+    const live = (fn: () => void) => applyIfTarget(session, "recommendations", token, fn);
+    live(() => {
       setSectionGenerating((prev) => ({ ...prev, recommendations: true }));
-      setSectionTexts((prev) => ({ ...prev, recommendations: "" }));
-      setClinikoNotice("");
       touch();
     });
+    let started = false;
     try {
       const engineContext = buildAdhdEngineContextBlock({
         presentation: pipeline.presentation.presentation,
@@ -1345,24 +1548,24 @@ export default function AdhdReportPage() {
       await streamAdhdRecommendationsSse(
         "/api/generate/adhd-recommendations",
         {
-          clientName: patientDetails.clientName,
-          pronouns: patientDetails.pronouns,
-          chronologicalAge: chronologicalAgeLabel(patientDetails.dob),
-          yearLevel: patientDetails.yearLevel,
-          school: patientDetails.school,
+          clientName: reportedDetails.clientName,
+          pronouns: reportedDetails.pronouns,
+          chronologicalAge: chronologicalAgeLabel(reportedDetails.dob),
+          yearLevel: reportedDetails.yearLevel,
+          school: reportedDetails.school,
           referringPractitioner: patientDetails.referringPractitioner,
           referringPractitionerType: patientDetails.referringPractitionerType,
           rawNotes,
           formulation,
           engineContext,
-          ageYears: ageYearsFromDob(patientDetails.dob),
+          ageYears: ageYearsFromDob(reportedDetails.dob),
           diagnosticConclusion,
           patientDetails: {
-            clientName: patientDetails.clientName,
-            pronouns: patientDetails.pronouns,
-            chronologicalAge: chronologicalAgeLabel(patientDetails.dob),
-            yearLevel: patientDetails.yearLevel,
-            school: patientDetails.school,
+            clientName: reportedDetails.clientName,
+            pronouns: reportedDetails.pronouns,
+            chronologicalAge: chronologicalAgeLabel(reportedDetails.dob),
+            yearLevel: reportedDetails.yearLevel,
+            school: reportedDetails.school,
             referringPractitioner: patientDetails.referringPractitioner,
             referringPractitionerType: patientDetails.referringPractitionerType,
           },
@@ -1373,16 +1576,17 @@ export default function AdhdReportPage() {
           },
         },
         (delta) => {
-          applyIfCurrent(session, () => {
+          const wrote = live(() => {
             setSectionTexts((prev) => ({
               ...prev,
-              recommendations: (prev.recommendations ?? "") + delta,
+              recommendations: started ? (prev.recommendations ?? "") + delta : delta,
             }));
           });
+          if (wrote) started = true;
         },
         (finalContent) => {
           if (!finalContent) return;
-          applyIfCurrent(session, () => {
+          live(() => {
             setSectionTexts((prev) => ({
               ...prev,
               recommendations: finalContent,
@@ -1391,38 +1595,43 @@ export default function AdhdReportPage() {
         },
         signal
       );
-      applyIfCurrent(session, () => {
+      live(() => {
         setClinikoNotice(
-          "Recommendations drafted in Texlex clinical voice from the raw notes. Review before finalising."
+          [
+            detailsNote,
+            "Recommendations drafted in Texlex clinical voice from the raw notes. Review before finalising.",
+          ]
+            .filter(Boolean)
+            .join(" ")
         );
       });
+      return null;
     } catch (err) {
-      if (signal.aborted) return;
-      if (err instanceof DOMException && err.name === "AbortError") return;
-      if (err instanceof Error && err.name === "AbortError") return;
-      applyIfCurrent(session, () => {
-        setClinikoNotice(
-          err instanceof Error ? err.message : "Recommendations generation failed"
-        );
-      });
+      if (signal.aborted) return null;
+      if (err instanceof DOMException && err.name === "AbortError") return null;
+      if (err instanceof Error && err.name === "AbortError") return null;
+      const message = err instanceof Error ? err.message : "Recommendations generation failed";
+      live(() => setClinikoNotice(message));
+      return message;
     } finally {
-      applyIfCurrent(session, () => {
+      live(() => {
         setSectionGenerating((prev) => ({ ...prev, recommendations: false }));
       });
     }
   }, [
-    applyIfCurrent,
-    beginGenerateSession,
+    applyIfTarget,
+    beginTargetRequest,
     criteriaStates,
     divaState,
     formulation,
-    patientDetails.clientName,
-    patientDetails.dob,
-    patientDetails.pronouns,
     patientDetails.referringPractitioner,
     patientDetails.referringPractitionerType,
-    patientDetails.school,
-    patientDetails.yearLevel,
+    publishReportedClientDetails,
+    reportedDetails.clientName,
+    reportedDetails.dob,
+    reportedDetails.pronouns,
+    reportedDetails.school,
+    reportedDetails.yearLevel,
     pipeline.counts.hyperactivityMet,
     pipeline.counts.hyperactivityTotal,
     pipeline.counts.inattentionMet,
@@ -1444,21 +1653,31 @@ export default function AdhdReportPage() {
     }
     const runId = ++bulkRunRef.current;
     const totalSteps = NARRATIVE_SECTIONS.length + 2;
+    const sizeNote = formatOmittedCollateralNotice(collateralPayload.omittedCollateralDocuments);
+    const problems: string[] = [];
     setBulkRunning(true);
     setBulkLabel(`Generating 1 of ${totalSteps} - ${NARRATIVE_SECTIONS[0]!.label}`);
+    if (sizeNote) setClinikoNotice(sizeNote);
     try {
       for (let i = 0; i < NARRATIVE_SECTIONS.length; i++) {
         if (bulkRunRef.current !== runId) return;
         const section = NARRATIVE_SECTIONS[i]!;
         setBulkLabel(`Generating ${i + 1} of ${totalSteps} - ${section.label}`);
-        await generateSection(section.id, section.route);
+        const sectionError = await generateSection(section.id, section.route);
+        if (sectionError) problems.push(`${section.label}: ${sectionError}`);
       }
       if (bulkRunRef.current !== runId) return;
       setBulkLabel(`Generating ${NARRATIVE_SECTIONS.length + 1} of ${totalSteps} - Formulation`);
-      await generateFormulation();
+      const formulationError = await generateFormulation();
+      if (formulationError) problems.push(`Formulation: ${formulationError}`);
       if (bulkRunRef.current !== runId) return;
       setBulkLabel(`Generating ${totalSteps} of ${totalSteps} - Recommendations`);
-      await generateRecommendationsFromNotes();
+      const recommendationsError = await generateRecommendationsFromNotes();
+      if (recommendationsError) problems.push(`Recommendations: ${recommendationsError}`);
+      if (bulkRunRef.current !== runId) return;
+      if (problems.length) {
+        setClinikoNotice([sizeNote, ...problems].filter(Boolean).join(" "));
+      }
     } catch (err) {
       if (bulkRunRef.current !== runId) return;
       setClinikoNotice(err instanceof Error ? err.message : "Generate all failed");
@@ -1470,6 +1689,7 @@ export default function AdhdReportPage() {
     }
   }, [
     collateralPayload.collateralPdfDocuments.length,
+    collateralPayload.omittedCollateralDocuments,
     generateFormulation,
     generateRecommendationsFromNotes,
     generateSection,
@@ -1645,10 +1865,8 @@ export default function AdhdReportPage() {
 
   const resetAllReportState = useCallback(() => {
     // Close the gate before abort so mid-flight handlers cannot treat the old token as current.
-    genSessionRef.current += 1;
+    abortAllGeneration();
     bulkRunRef.current += 1;
-    generateAbortRef.current?.abort();
-    generateAbortRef.current = null;
     lastHydratedPatientIdRef.current = null;
     suppressAutosaveRef.current = true;
     clearTexlexSectionOpenState();
@@ -1702,16 +1920,14 @@ export default function AdhdReportPage() {
       return null;
     });
     window.scrollTo({ top: 0, behavior: "auto" });
-  }, []);
+  }, [abortAllGeneration]);
 
   /** Save + clear clinical content when calendar/search loads a different patient. */
   const prepareClinikoPatientSwitch = useCallback(
     async (_nextPatientId: string) => {
       await persistDraftBeforeSwitch();
-      genSessionRef.current += 1;
+      abortAllGeneration();
       bulkRunRef.current += 1;
-      generateAbortRef.current?.abort();
-      generateAbortRef.current = null;
       lastHydratedPatientIdRef.current = null;
       suppressAutosaveRef.current = true;
 
@@ -1747,7 +1963,7 @@ export default function AdhdReportPage() {
       setLocalDraftRestoredNotice(null);
       setDraftResumePrompt(null);
     },
-    [persistDraftBeforeSwitch]
+    [abortAllGeneration, persistDraftBeforeSwitch]
   );
 
   const startNewReport = useCallback(async () => {
@@ -2421,6 +2637,23 @@ export default function AdhdReportPage() {
     [assessmentDate, touch]
   );
 
+  const fillClientDetailsFromNotes = useCallback(() => {
+    const extracted = extractClientDemographicsFromNotes(rawNotes);
+    const found = Object.values(extracted).some((value) => value?.trim());
+    if (!found) {
+      setClinikoNotice("The notes do not state a name, date of birth, school, year level, or parent.");
+      return;
+    }
+    const { next, filled } = fillEmptyClientFields(patientDetails, extracted);
+    if (!filled.length) {
+      setClinikoNotice("Client details already has those facts. Empty fields were left as they are.");
+      return;
+    }
+    touch();
+    setPatientDetails(next);
+    setClinikoNotice(`Filled from the raw notes: ${filled.join(", ")}.`);
+  }, [patientDetails, rawNotes, touch]);
+
   // Silent localStorage restore on mount (navigation / crash safety net).
   useEffect(() => {
     if (localDraftHydratedRef.current) return;
@@ -2828,7 +3061,12 @@ export default function AdhdReportPage() {
             />
 
             <section id="patient-details">
-              <TexlexSectionHeading className="mb-3">Client details</TexlexSectionHeading>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <TexlexSectionHeading>Client details</TexlexSectionHeading>
+                <Button type="button" variant="outline" size="sm" onClick={fillClientDetailsFromNotes}>
+                  Fill empty fields from notes
+                </Button>
+              </div>
               <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
                 <CardContent className={cn(TEXLEX_SECTION_CONTENT_CLASS, "space-y-3")}>
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -3076,23 +3314,24 @@ export default function AdhdReportPage() {
               </div>
               <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
                 <CardContent className={TEXLEX_SECTION_CONTENT_CLASS}>
-                  {sectionGenerating[PRESENTING_SECTION.id] ? (
-                    <p className="text-[15px] text-[#849aaf]">Generating…</p>
-                  ) : (
-                    <Textarea
-                      className={PROSE_FIELD_CLASS}
-                      value={sectionTexts[PRESENTING_SECTION.id] ?? ""}
-                      onChange={(e) => {
-                        touch();
-                        setSectionTexts((prev) => ({
-                          ...prev,
-                          [PRESENTING_SECTION.id]: e.target.value,
-                        }));
-                      }}
-                      placeholder="Generate this section, or type/edit clinical prose here."
-                      rows={5}
-                    />
-                  )}
+                  <ExpandingTextarea
+                    follow={sectionGenerating[PRESENTING_SECTION.id]}
+                    className={PROSE_FIELD_CLASS}
+                    value={sectionTexts[PRESENTING_SECTION.id] ?? ""}
+                    onChange={(e) => {
+                      touch();
+                      setSectionTexts((prev) => ({
+                        ...prev,
+                        [PRESENTING_SECTION.id]: e.target.value,
+                      }));
+                    }}
+                    placeholder={
+                      sectionGenerating[PRESENTING_SECTION.id]
+                        ? "Generating…"
+                        : "Generate this section, or type/edit clinical prose here."
+                    }
+                    rows={5}
+                  />
                 </CardContent>
               </Card>
             </section>
@@ -3121,23 +3360,20 @@ export default function AdhdReportPage() {
                           )}
                         </Button>
                       </div>
-                      {sectionGenerating[section.id] ? (
-                        <p className="text-[14px] text-[#849aaf]">Generating…</p>
-                      ) : (
-                        <Textarea
-                          className="min-h-[88px] text-[14px] leading-relaxed"
-                          value={sectionTexts[section.id] ?? ""}
-                          onChange={(e) => {
-                            touch();
-                            setSectionTexts((prev) => ({
-                              ...prev,
-                              [section.id]: e.target.value,
-                            }));
-                          }}
-                          placeholder="Generate or edit…"
-                          rows={4}
-                        />
-                      )}
+                      <ExpandingTextarea
+                        follow={sectionGenerating[section.id]}
+                        className="min-h-[88px] text-[14px] leading-relaxed"
+                        value={sectionTexts[section.id] ?? ""}
+                        onChange={(e) => {
+                          touch();
+                          setSectionTexts((prev) => ({
+                            ...prev,
+                            [section.id]: e.target.value,
+                          }));
+                        }}
+                        placeholder={sectionGenerating[section.id] ? "Generating…" : "Generate or edit…"}
+                        rows={4}
+                      />
                     </CardContent>
                   </Card>
                 ))}
@@ -3182,23 +3418,24 @@ export default function AdhdReportPage() {
                       )}
                     </Button>
                   </div>
-                  {sectionGenerating[COLLATERAL_SUMMARY_SECTION.id] ? (
-                    <p className="text-[15px] text-[#849aaf]">Generating…</p>
-                  ) : (
-                    <Textarea
-                      className={PROSE_FIELD_CLASS}
-                      value={sectionTexts[COLLATERAL_SUMMARY_SECTION.id] ?? ""}
-                      onChange={(e) => {
-                        touch();
-                        setSectionTexts((prev) => ({
-                          ...prev,
-                          [COLLATERAL_SUMMARY_SECTION.id]: e.target.value,
-                        }));
-                      }}
-                      placeholder="Generate collateral summary, or type/edit here."
-                      rows={4}
-                    />
-                  )}
+                  <ExpandingTextarea
+                    follow={sectionGenerating[COLLATERAL_SUMMARY_SECTION.id]}
+                    className={PROSE_FIELD_CLASS}
+                    value={sectionTexts[COLLATERAL_SUMMARY_SECTION.id] ?? ""}
+                    onChange={(e) => {
+                      touch();
+                      setSectionTexts((prev) => ({
+                        ...prev,
+                        [COLLATERAL_SUMMARY_SECTION.id]: e.target.value,
+                      }));
+                    }}
+                    placeholder={
+                      sectionGenerating[COLLATERAL_SUMMARY_SECTION.id]
+                        ? "Generating…"
+                        : "Generate collateral summary, or type/edit here."
+                    }
+                    rows={4}
+                  />
                 </CardContent>
               </Card>
             </section>
@@ -3437,20 +3674,21 @@ export default function AdhdReportPage() {
                 </div>
                 <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
                   <CardContent className={TEXLEX_SECTION_CONTENT_CLASS}>
-                    {formulationGenerating ? (
-                      <p className="text-[15px] text-[#849aaf]">Generating…</p>
-                    ) : (
-                      <Textarea
-                        className={PROSE_FIELD_CLASS}
-                        value={formulation}
-                        onChange={(e) => {
-                          touch();
-                          setFormulation(e.target.value);
-                        }}
-                        placeholder="Generate the formulation, or type/edit clinical prose here."
-                        rows={7}
-                      />
-                    )}
+                    <ExpandingTextarea
+                      follow={formulationGenerating}
+                      className={PROSE_FIELD_CLASS}
+                      value={formulation}
+                      onChange={(e) => {
+                        touch();
+                        setFormulation(e.target.value);
+                      }}
+                      placeholder={
+                        formulationGenerating
+                          ? "Generating…"
+                          : "Generate the formulation, or type/edit clinical prose here."
+                      }
+                      rows={7}
+                    />
                   </CardContent>
                 </Card>
               </section>
@@ -3485,23 +3723,24 @@ export default function AdhdReportPage() {
                 </div>
                 <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
                   <CardContent className={cn(TEXLEX_SECTION_CONTENT_CLASS, "space-y-2")}>
-                    {sectionGenerating.recommendations ? (
-                      <p className="text-[15px] text-[#849aaf]">Generating…</p>
-                    ) : (
-                      <Textarea
-                        className={PROSE_FIELD_CLASS}
-                        value={sectionTexts.recommendations ?? ""}
-                        onChange={(e) => {
-                          touch();
-                          setSectionTexts((prev) => ({
-                            ...prev,
-                            recommendations: e.target.value,
-                          }));
-                        }}
-                        placeholder="Generate from raw notes, expand shorthand, or edit here."
-                        rows={7}
-                      />
-                    )}
+                    <ExpandingTextarea
+                      follow={sectionGenerating.recommendations}
+                      className={PROSE_FIELD_CLASS}
+                      value={sectionTexts.recommendations ?? ""}
+                      onChange={(e) => {
+                        touch();
+                        setSectionTexts((prev) => ({
+                          ...prev,
+                          recommendations: e.target.value,
+                        }));
+                      }}
+                      placeholder={
+                        sectionGenerating.recommendations
+                          ? "Generating…"
+                          : "Generate from raw notes, expand shorthand, or edit here."
+                      }
+                      rows={7}
+                    />
                   </CardContent>
                 </Card>
               </section>

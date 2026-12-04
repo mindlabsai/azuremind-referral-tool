@@ -48,7 +48,10 @@ export async function invokeVoiceCritic(
   const origin = internalApiOrigin(req);
   const res = await fetch(`${origin}/api/generate/critic`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      cookie: req.headers.get("cookie") ?? "",
+    },
     body: JSON.stringify({
       sectionType,
       draftContent: pass1Draft,

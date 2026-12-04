@@ -31,6 +31,27 @@ export function createCollateralSummaryStreamResponse(
 
   const readable = new ReadableStream({
     async start(controller) {
+      let closed = false;
+      const safeEnqueue = (chunk: Uint8Array) => {
+        if (closed) return false;
+        try {
+          controller.enqueue(chunk);
+          return true;
+        } catch {
+          closed = true;
+          return false;
+        }
+      };
+      const safeClose = () => {
+        if (closed) return;
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          /* The reader already went away. */
+        }
+      };
+
       let pass1Draft = "";
       const documentProcessing: CollateralDocumentProcessingStatus[] = [
         ...input.unsupportedDocuments.map((d) => ({
@@ -65,7 +86,7 @@ export function createCollateralSummaryStreamResponse(
           for await (const event of stream) {
             if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
               pass1Draft += event.delta.text;
-              controller.enqueue(
+              safeEnqueue(
                 encoder.encode(`data: ${JSON.stringify({ delta: event.delta.text })}\n\n`)
               );
             }
@@ -105,12 +126,11 @@ export function createCollateralSummaryStreamResponse(
               .join("");
 
             if (pass1Draft) {
-              controller.enqueue(
-                encoder.encode(`data: ${JSON.stringify({ delta: pass1Draft })}\n\n`)
-              );
+              safeEnqueue(encoder.encode(`data: ${JSON.stringify({ delta: pass1Draft })}\n\n`));
             }
           } catch (pdfErr) {
             const detail = pdfErr instanceof Error ? pdfErr.message : String(pdfErr);
+            console.error("[Texlex] Collateral PDF request failed:", detail);
             for (const pdf of input.pdfs) {
               documentProcessing.push({
                 id: pdf.id,
@@ -120,10 +140,8 @@ export function createCollateralSummaryStreamResponse(
               });
             }
             const names = input.pdfs.map((p) => p.filename).join(", ");
-            pass1Draft = `Formal collateral documentation was uploaded (${names}) but the files could not be retrieved for AI summarisation at the time of generation. The current clinical formulation is informed by parent interview, direct observation, and assessment findings. Collateral review is recommended when readable copies become available, and clinicians may paste manual summaries for unsupported file types (JPG, PNG, HEIC, DOCX).`;
-            controller.enqueue(
-              encoder.encode(`data: ${JSON.stringify({ delta: pass1Draft })}\n\n`)
-            );
+            pass1Draft = `Formal collateral documentation was uploaded (${names}) but the files could not be read for summarisation. ${detail}`;
+            safeEnqueue(encoder.encode(`data: ${JSON.stringify({ delta: pass1Draft })}\n\n`));
           }
         }
 
@@ -142,7 +160,7 @@ export function createCollateralSummaryStreamResponse(
           pass1Model
         );
 
-        controller.enqueue(
+        safeEnqueue(
           encoder.encode(
             `data: ${JSON.stringify({
               content: finalContent,
@@ -156,12 +174,12 @@ export function createCollateralSummaryStreamResponse(
             })}\n\n`
           )
         );
-        controller.enqueue(encoder.encode(`data: [DONE]\n\n`));
-        controller.close();
+        safeEnqueue(encoder.encode(`data: [DONE]\n\n`));
+        safeClose();
       } catch (err) {
         const message = err instanceof Error ? err.message : "Stream error";
         console.error("[Texlex] Collateral summary generation failed:", err);
-        controller.enqueue(
+        safeEnqueue(
           encoder.encode(
             `data: ${JSON.stringify({
               error: message,
@@ -169,7 +187,7 @@ export function createCollateralSummaryStreamResponse(
             })}\n\n`
           )
         );
-        controller.close();
+        safeClose();
       }
     },
   });

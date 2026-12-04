@@ -54,7 +54,10 @@ async function invokeFormulationCritic(
   const origin = internalApiOrigin(req);
   const res = await fetch(`${origin}/api/generate/critic`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      cookie: req.headers.get("cookie") ?? "",
+    },
     body: JSON.stringify({
       sectionType: "formulation",
       draftContent: pass1Draft,
@@ -241,8 +244,13 @@ export async function POST(req: NextRequest) {
           controller.close();
         } catch (err) {
           const message = err instanceof Error ? err.message : "Stream error";
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: message })}\n\n`));
-          controller.close();
+          console.error("[Texlex] Formulation generation failed:", err);
+          try {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: message })}\n\n`));
+            controller.close();
+          } catch {
+            /* reader already gone */
+          }
         }
       },
     });

@@ -26,6 +26,7 @@ export function TexlexCollapsibleSection({
   id,
   title,
   defaultOpen = false,
+  forceOpen = false,
   children,
   className,
   headingClassName = "mb-0",
@@ -34,12 +35,14 @@ export function TexlexCollapsibleSection({
   id: string;
   title: ReactNode;
   defaultOpen?: boolean;
+  /** Open and scroll here while this section is being generated. */
+  forceOpen?: boolean;
   children: ReactNode;
   className?: string;
   headingClassName?: string;
   actions?: ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [open, setOpen] = useState(defaultOpen || forceOpen);
   const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
@@ -52,6 +55,20 @@ export function TexlexCollapsibleSection({
     }
     setHydrated(true);
   }, [id]);
+
+  useEffect(() => {
+    if (!forceOpen) return;
+    setOpen(true);
+    try {
+      sessionStorage.setItem(STORAGE_PREFIX + id, "1");
+    } catch {
+      /* ignore */
+    }
+    const timer = window.setTimeout(() => {
+      document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 40);
+    return () => window.clearTimeout(timer);
+  }, [forceOpen, id]);
 
   function toggle() {
     setOpen((prev) => {

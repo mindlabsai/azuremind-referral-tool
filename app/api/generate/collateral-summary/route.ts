@@ -70,7 +70,18 @@ function normaliseDocRefs(
 
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json()) as CollateralSummaryRequestBody;
+    let body: CollateralSummaryRequestBody;
+    try {
+      body = (await req.json()) as CollateralSummaryRequestBody;
+    } catch {
+      return new Response(
+        JSON.stringify({
+          error:
+            "The collateral request was too large to read. Large scans are left out; generate again.",
+        }),
+        { status: 413, headers: { "Content-Type": "application/json" } }
+      );
+    }
 
     const pdfs = normalisePdfDocuments(body.collateralPdfDocuments);
     const rawNotes = body.rawNotes?.trim() ?? "";
@@ -102,6 +113,15 @@ export async function POST(req: NextRequest) {
       pronouns: body.pronouns ?? "",
       chronologicalAge: body.chronologicalAge ?? "",
       yearLevel: body.yearLevel ?? "",
+      school: body.school ?? "",
+      parent1: body.parent1 ?? "",
+      parent2: body.parent2 ?? "",
+      parent1Relationship: body.parent1Relationship ?? "",
+      parent2Relationship: body.parent2Relationship ?? "",
+      dob: body.dob ?? "",
+      assessmentDate: body.assessmentDate ?? "",
+      reportDate: body.reportDate ?? "",
+      assessmentModality: body.assessmentModality ?? "",
       rawNotes: body.rawNotes ?? "",
       collateralContent: body.collateralContent ?? "",
       diagnosticConclusion: conclusion,
