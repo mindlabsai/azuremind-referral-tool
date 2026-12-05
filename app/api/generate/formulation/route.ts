@@ -10,6 +10,7 @@ import {
 } from "@/lib/prompts/formulation-template";
 import { resolveTexlexDiagnosticConclusion } from "@/lib/texlex-diagnostic-conclusion";
 import { assessFormulationCompleteness } from "@/lib/texlex-formulation-completeness";
+import { polishReportProse } from "@/lib/texlex-pdf-sanitize";
 
 const FORMULATION_PASS1_MODEL = MODELS.SONNET;
 const FORMULATION_CRITIC_MODEL = "claude-opus-4-7";
@@ -53,7 +54,10 @@ async function invokeFormulationCritic(
   const origin = internalApiOrigin(req);
   const res = await fetch(`${origin}/api/generate/critic`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      cookie: req.headers.get("cookie") ?? "",
+    },
     body: JSON.stringify({
       sectionType: "formulation",
       draftContent: pass1Draft,
@@ -212,6 +216,7 @@ export async function POST(req: NextRequest) {
             }
           }
 
+          finalContent = polishReportProse(finalContent);
           const { truncation_warning: truncationWarning } = assessFormulationCompleteness(
             finalContent,
             stopReason
@@ -239,8 +244,13 @@ export async function POST(req: NextRequest) {
           controller.close();
         } catch (err) {
           const message = err instanceof Error ? err.message : "Stream error";
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: message })}\n\n`));
-          controller.close();
+          console.error("[Texlex] Formulation generation failed:", err);
+          try {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: message })}\n\n`));
+            controller.close();
+          } catch {
+            /* reader already gone */
+          }
         }
       },
     });

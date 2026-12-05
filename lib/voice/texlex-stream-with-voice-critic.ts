@@ -24,6 +24,26 @@ export function createTexlexStreamResponseWithVoiceCritic(config: StreamConfig):
   const readable = new ReadableStream({
     async start(controller) {
       let pass1Draft = "";
+      let closed = false;
+      const safeEnqueue = (chunk: Uint8Array) => {
+        if (closed) return false;
+        try {
+          controller.enqueue(chunk);
+          return true;
+        } catch {
+          closed = true;
+          return false;
+        }
+      };
+      const safeClose = () => {
+        if (closed) return;
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          /* reader already gone */
+        }
+      };
       try {
         const stream = await anthropic.messages.create({
           model: pass1Model,
@@ -42,12 +62,17 @@ export function createTexlexStreamResponseWithVoiceCritic(config: StreamConfig):
         for await (const event of stream) {
           if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
             pass1Draft += event.delta.text;
-            controller.enqueue(
-              encoder.encode(`data: ${JSON.stringify({ delta: event.delta.text })}\n\n`)
-            );
+            if (
+              !safeEnqueue(
+                encoder.encode(`data: ${JSON.stringify({ delta: event.delta.text })}\n\n`)
+              )
+            ) {
+              safeClose();
+              return;
+            }
           }
           if (event.type === "message_delta" && event.delta.stop_reason) {
-            controller.enqueue(
+            safeEnqueue(
               encoder.encode(
                 `data: ${JSON.stringify({ done: true, stop_reason: event.delta.stop_reason })}\n\n`
               )
@@ -70,7 +95,7 @@ export function createTexlexStreamResponseWithVoiceCritic(config: StreamConfig):
           pass1Model
         );
 
-        controller.enqueue(
+        safeEnqueue(
           encoder.encode(
             `data: ${JSON.stringify({
               content: finalContent,
@@ -83,12 +108,13 @@ export function createTexlexStreamResponseWithVoiceCritic(config: StreamConfig):
             })}\n\n`
           )
         );
-        controller.enqueue(encoder.encode(`data: [DONE]\n\n`));
-        controller.close();
+        safeEnqueue(encoder.encode(`data: [DONE]\n\n`));
+        safeClose();
       } catch (err) {
         const message = err instanceof Error ? err.message : "Stream error";
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: message })}\n\n`));
-        controller.close();
+        console.error(`[Texlex] ${config.logLabel} generation failed:`, err);
+        safeEnqueue(encoder.encode(`data: ${JSON.stringify({ error: message })}\n\n`));
+        safeClose();
       }
     },
   });

@@ -7,6 +7,7 @@
 export type LetterKind =
   | "parent-cover"
   | "dr-muru-referral"
+  | "enclosed-report"
   | "referrer-update"
   | "custom";
 
@@ -40,7 +41,21 @@ export type ReferralDoctor = {
   name: string;
   role: string;
   clinic: string;
+  email?: string;
 };
+
+export function parseReferralContact(value: unknown): ReferralDoctor | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Partial<ReferralDoctor>;
+  if (typeof row.name !== "string" || !row.name.trim()) return null;
+  return {
+    id: typeof row.id === "string" && row.id.trim() ? row.id.trim() : "saved-specialist",
+    name: row.name.trim(),
+    role: typeof row.role === "string" ? row.role.trim() : "",
+    clinic: typeof row.clinic === "string" ? row.clinic.trim() : "",
+    email: typeof row.email === "string" ? row.email.trim() : "",
+  };
+}
 
 export const BUILTIN_REFERRAL_DOCTORS: ReferralDoctor[] = [
   { id: "chaandini-subramaniam", name: "Dr Chaandini Subramaniam", role: "", clinic: "" },
@@ -101,6 +116,11 @@ export const LETTER_KIND_OPTIONS: Array<{ value: LetterKind; label: string; desc
     description: "Consensus / medical review referral. Choose the doctor below.",
   },
   {
+    value: "enclosed-report",
+    label: "Report to specialist",
+    description: "Letter to the specialist who is seeing this client.",
+  },
+  {
     value: "referrer-update",
     label: "Update to referring practitioner",
     description: "Letter back to the referring GP / paediatrician.",
@@ -119,6 +139,8 @@ export function letterDocumentTitle(kind: LetterKind): string {
       return "COVER LETTER";
     case "dr-muru-referral":
       return "REFERRAL LETTER";
+    case "enclosed-report":
+      return "CLINICAL LETTER";
     case "referrer-update":
       return "CLINICAL UPDATE LETTER";
     case "custom":
@@ -137,6 +159,10 @@ export function letterDocumentSubtitle(kind: LetterKind, pathway: LetterPathway 
       return isAdhd
         ? "Consensus-based medical review — ADHD pathway"
         : "Consensus-based medical review — Autism Spectrum Disorder pathway";
+    case "enclosed-report":
+      return isAdhd
+        ? "ADHD assessment report for the treating specialist"
+        : "Assessment report for the treating specialist";
     case "referrer-update":
       return isAdhd
         ? "ADHD assessment outcome"
@@ -178,6 +204,10 @@ export function buildLetterSubject(kind: LetterKind, fields: LetterMergeFields):
         : `Azure Mind — Assessment report for ${name}`;
     case "dr-muru-referral":
       return `Referral for consensus medical review — ${name}`;
+    case "enclosed-report":
+      return isAdhd
+        ? `ADHD assessment report for ${name}`
+        : `Assessment report for ${name}`;
     case "referrer-update":
       return isAdhd
         ? `ADHD assessment update — ${name}`
@@ -219,13 +249,19 @@ export function buildLetterBody(
     return [
       `Dear ${parents},`,
       "",
-      `Please find enclosed the completed ${reportNoun} for ${name} (DOB ${line(fields.dob)}; chronological age ${age}).`,
+      `This letter is the completed ${reportNoun} for ${name} (DOB ${line(fields.dob)}; chronological age ${age}).`,
       "",
       `This assessment was conducted ${modality} as part of the ${pathwayName}. The report summarises clinical findings, functional impact, and recommendations to support ${first} at home and at school (${school}, Year ${year}).`,
       "",
       "Please keep this document confidential and share it only with those involved in care or educational planning, unless you are authorised or required by law to distribute it more widely.",
       "",
       "If you have questions about next steps in the pathway, you are welcome to contact the clinic.",
+      "",
+      "Resources for you",
+      "",
+      "Reeboot AI — a supportive tool while you wait for care. Built with evidence-based principles, for ages 18 and over: https://www.reebootai.com",
+      "App Store: https://apps.apple.com/app/reeboot-ai/id6755493226",
+      "Google Play: https://play.google.com/store/apps/details?id=com.reebootai",
     ].join("\n");
   }
 
@@ -247,10 +283,36 @@ export function buildLetterBody(
     lines.push(
       "",
       isAdhd
-        ? "The enclosed report contains the full clinical formulation, DSM-5-TR ADHD criterion analysis, functional impact summary, and recommendations. I would be grateful for your review and ratification as clinically appropriate, including consideration of co-occurring concerns raised in the report."
-        : "The enclosed report contains the full clinical formulation, DSM-5-TR criterion analysis, functional impact summary, and recommendations. I would be grateful for your review and ratification as clinically appropriate, including consideration of co-occurring concerns raised in the report.",
+        ? "This letter sets out the clinical formulation, DSM-5-TR ADHD criterion analysis, functional impact, and recommendations. I would be grateful for your review and ratification as clinically appropriate, including consideration of co-occurring concerns raised here."
+        : "This letter sets out the clinical formulation, DSM-5-TR criterion analysis, functional impact, and recommendations. I would be grateful for your review and ratification as clinically appropriate, including consideration of co-occurring concerns raised here.",
       "",
       "Please contact me if any additional information is required."
+    );
+    return lines.join("\n");
+  }
+
+  if (kind === "enclosed-report") {
+    const chosen = doctor ?? referralDoctorById("chaandini-subramaniam");
+    const greeting =
+      chosen.id === "murugesh-nidyananda" ? "Dr Muru" : referralSalutation(chosen.name);
+    const heading = [chosen.name.trim(), chosen.role.trim(), chosen.clinic.trim()].filter(Boolean);
+    const lines = [
+      ...heading,
+      "",
+      `Dear ${greeting},`,
+      "",
+      `I am writing with the completed ${reportNoun} for ${name} (DOB ${line(fields.dob)}; chronological age ${age}).`,
+      "",
+      `This assessment was conducted ${modality} as part of the ${pathwayName}. Summary of outcome: ${conclusion}${severity ? ` ${severity}` : ""}`,
+      "",
+      `School: ${school} (Year ${year}).`,
+    ];
+    if (referrer !== "—") lines.push(`Referring practitioner: ${referrerLine}.`);
+    lines.push(
+      "",
+      `This letter sets out the clinical findings, functional impact, and recommendations for ${first}.`,
+      "",
+      "Please contact me if you would like to discuss the findings."
     );
     return lines.join("\n");
   }
@@ -263,11 +325,11 @@ export function buildLetterBody(
       "",
       `Thank you for referring ${name} (DOB ${line(fields.dob)}; chronological age ${age}) for ${conditionLabel} assessment.`,
       "",
-      `Please find enclosed the completed assessment report. Summary of outcome: ${conclusion}${severity ? ` ${severity}` : ""}`,
+      `The assessment is complete. Summary of outcome: ${conclusion}${severity ? ` ${severity}` : ""}`,
       "",
       `School context: ${school}, Year ${year}.`,
       "",
-      "Recommendations and next steps are detailed in the report. I remain available to discuss the findings if that would be helpful.",
+      "I remain available to discuss the findings if that would be helpful.",
     ].join("\n");
   }
 
@@ -288,6 +350,13 @@ function escapeHtml(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
+function linkifyEscaped(value: string): string {
+  return value.replace(
+    /https?:\/\/[^\s<]+/g,
+    (url) => `<a href="${url}" style="color:#0e7c8a;text-decoration:underline;">${url}</a>`
+  );
+}
+
 /** Email HTML styled to match Texlex PDF correspondence (Helvetica, teal brand, CONFIDENTIAL). */
 export function buildLetterEmailHtml(
   kind: LetterKind,
@@ -298,25 +367,25 @@ export function buildLetterEmailHtml(
   const subtitle = letterDocumentSubtitle(kind, fields.pathway ?? "asd");
   const regarding = buildLetterRegardingLine(fields);
   const date = line(fields.reportDate);
-  const bodyHtml = escapeHtml(letterBody).replace(/\n/g, "<br/>");
+  const bodyHtml = linkifyEscaped(escapeHtml(letterBody)).replace(/\n/g, "<br/>");
   const client = escapeHtml(fields.clientName || "Client");
 
   return `<!DOCTYPE html>
 <html>
 <body style="margin:0;padding:0;background:#f3f4f6;">
-  <div style="max-width:640px;margin:24px auto;padding:32px 40px;background:#ffffff;border:1px solid #e5e7eb;font-family:Helvetica,Arial,sans-serif;color:#1a1a1a;font-size:14px;line-height:1.55;">
+  <div style="max-width:640px;margin:24px auto;padding:32px 40px;background:#ffffff;border:1px solid #e5e7eb;font-family:Helvetica,Arial,sans-serif;color:#111111;font-size:16px;line-height:1.55;">
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:16px;">
       <tr>
-        <td style="font-size:13px;font-weight:700;color:#0e7c8a;letter-spacing:0.5px;">AZURE MIND</td>
-        <td align="right" style="font-size:10px;font-weight:700;color:#6b7280;letter-spacing:2px;text-transform:uppercase;">CONFIDENTIAL</td>
+        <td style="font-size:16px;font-weight:700;color:#0e7c8a;letter-spacing:0.5px;">AZURE MIND</td>
+        <td align="right" style="font-size:14px;font-weight:700;color:#3d4a4a;letter-spacing:1px;text-transform:uppercase;">CONFIDENTIAL</td>
       </tr>
     </table>
-    <div style="font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;color:#1a1a1a;margin-bottom:2px;">${escapeHtml(title)}</div>
-    <div style="font-size:12px;font-style:italic;color:#6b7280;margin-bottom:14px;">${escapeHtml(subtitle)}</div>
+    <div style="font-size:20px;font-weight:700;letter-spacing:0.6px;text-transform:uppercase;color:#111111;margin-bottom:4px;">${escapeHtml(title)}</div>
+    <div style="font-size:16px;font-style:italic;color:#3d4a4a;margin-bottom:14px;">${escapeHtml(subtitle)}</div>
     <div style="border-bottom:1px solid #e5e7eb;margin-bottom:14px;"></div>
-    <div style="font-size:11px;color:#6b7280;margin-bottom:4px;">Date: ${escapeHtml(date)}</div>
-    <div style="font-size:12px;font-weight:700;color:#1a1a1a;margin-bottom:16px;">${escapeHtml(regarding)}</div>
-    <div style="font-size:14px;color:#1a1a1a;">${bodyHtml}</div>
+    <div style="font-size:16px;color:#3d4a4a;margin-bottom:4px;">Date: ${escapeHtml(date)}</div>
+    <div style="font-size:17px;font-weight:700;color:#111111;margin-bottom:16px;">${escapeHtml(regarding)}</div>
+    <div style="font-size:16px;color:#111111;">${bodyHtml}</div>
     <div style="border-top:1px solid #e5e7eb;margin-top:24px;padding-top:16px;">
       <div style="margin-bottom:8px;">Kind Regards,</div>
       <div style="font-weight:700;">${escapeHtml(fields.assessor || "Vishal Maharaj")}</div>
@@ -324,7 +393,7 @@ export function buildLetterEmailHtml(
       <div style="color:#0e7c8a;font-size:13px;margin-top:2px;">${escapeHtml(fields.practiceName.trim() || "Azure Mind")}</div>
     </div>
     <div style="margin-top:28px;padding-top:12px;border-top:1px solid #e5e7eb;font-size:10px;color:#9ca3af;">
-      Sent via Texlex · Azure Mind · Confidential — ${client}
+      Sent via Texlex · Azure Mind · Confidential · ${client}
     </div>
   </div>
 </body>

@@ -12,14 +12,15 @@ import {
 import { Loader2 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
+import { ExpandingTextarea } from "@/components/expanding-textarea";
 import { cn } from "@/lib/utils";
 import {
   TexlexReportHeader,
   type TexlexPdfBusyMode,
 } from "@/app/asd-engine/report/components/TexlexReportHeader";
 import { TexlexSendDrawer } from "@/app/asd-engine/report/components/TexlexSendDrawer";
+import { parseCorrespondence, type CorrespondenceRecord } from "@/app/asd-engine/report/components/TexlexSendPanel";
 import type { ClinikoBaseline, ClinikoDraftState } from "@/lib/texlex-cliniko-sync";
 import { practiceApiBase, practiceLabel, readStoredPracticeSource } from "@/lib/practice-source";
 import {
@@ -50,6 +51,8 @@ import { SavedDraftsByName } from "../../asd-engine/report/components/SavedDraft
 import { TexlexPdfPreviewPane } from "../../asd-engine/report/components/TexlexPdfPreviewPane";
 import { TexlexReportImport } from "../../asd-engine/report/components/TexlexReportImport";
 import { TexlexSectionHeading } from "../../asd-engine/report/components/TexlexSectionHeading";
+import { AdhdReportSidebarNav } from "./components/AdhdReportSidebarNav";
+import { clearTexlexSectionOpenState } from "@/app/asd-engine/report/components/TexlexCollapsibleSection";
 import type { NamedDraftHit } from "@/lib/texlex-draft-name-search";
 import type { TexlexImportedReport } from "@/lib/texlex-report-import/types";
 import { finalizeImportedReport } from "@/lib/texlex-report-import/scrub-content";
@@ -65,7 +68,17 @@ import type { PatientDetails as AsdPatientDetails } from "../../asd-engine/repor
 import {
   buildCollateralManifestForApi,
   buildCollateralPdfPayload,
+  formatOmittedCollateralNotice,
 } from "@/lib/collateral/collateral-docs-client";
+import {
+  collateralDocNeedsPdfBytes,
+  importClinikoAttachmentsIntoCollateral,
+  mergeImportedCollateralDocs,
+} from "@/lib/collateral/import-cliniko-attachments";
+import {
+  extractClientDemographicsFromNotes,
+  fillEmptyClientFields,
+} from "@/lib/client-demographics-from-notes";
 import { TEXLEX_LIMITATIONS } from "@/app/asd-engine/report/constants/texlexBoilerplate";
 import {
   resolveTexlexPublicAsset,
@@ -79,9 +92,13 @@ import {
   downloadBlob,
 } from "@/app/asd-engine/report/pdf/utils";
 import { TEXLEX_SIGNATURE } from "@/app/asd-engine/report/constants/texlexBoilerplate";
+import {
+  TEXLEX_SECTION_CONTAINER_CLASS,
+  TEXLEX_SECTION_CONTENT_CLASS,
+} from "@/app/asd-engine/report/constants/texlexSectionSurface";
 import { TexlexFinalizeReviewPanel } from "@/app/asd-engine/report/components/TexlexFinalizeReviewPanel";
-import type { LetterKind, LetterMergeFields } from "@/lib/texlex-comms/letters";
-import { parseRecipientList } from "@/lib/texlex-comms/letters";
+import type { LetterKind, LetterMergeFields, ReferralDoctor } from "@/lib/texlex-comms/letters";
+import { parseRecipientList, parseReferralContact } from "@/lib/texlex-comms/letters";
 import { buildAdhdReviewSections } from "@/lib/texlex-finalize-review/assemble-corpus";
 import { placeReviewAlternative } from "@/lib/texlex-finalize-review/apply-minimal";
 import {
@@ -148,7 +165,7 @@ const DEFAULT_ASSESSOR =
 const AUTO_SAVE_DEBOUNCE_MS = 1500;
 
 const INPUT_CLASS =
-  "flex h-10 w-full rounded-lg border border-input bg-background px-3 py-1.5 text-base leading-[1.55] shadow-xs outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
+  "flex h-auto min-h-11 w-full border-0 border-b border-[#2c455f] bg-transparent px-0 py-2 text-[23px] leading-[1.55] text-[#f4f8fc] shadow-none outline-none placeholder:text-[#7e95ab] focus-visible:border-[#b7d4f5] disabled:cursor-not-allowed disabled:opacity-50";
 
 const NARRATIVE_SECTIONS = [
   {
@@ -187,6 +204,34 @@ const NARRATIVE_SECTIONS = [
 const SESSION_NARRATIVE_SECTIONS = NARRATIVE_SECTIONS.filter(
   (s) => s.id !== "collateral-summary"
 );
+
+const PRESENTING_SECTION = NARRATIVE_SECTIONS[0]!;
+const BACKGROUND_SECTIONS = NARRATIVE_SECTIONS.filter((s) =>
+  s.id.startsWith("background-")
+);
+const COLLATERAL_SUMMARY_SECTION = NARRATIVE_SECTIONS.find(
+  (s) => s.id === "collateral-summary"
+)!;
+
+const BACKGROUND_SUBLABELS: Record<string, string> = {
+  "background-pregnancy-birth": "Pregnancy & birth",
+  "background-early-development": "Early development",
+  "background-educational-history": "Educational history",
+  "background-emotional-behavioural-sensory": "Emotional, behavioural & sensory",
+};
+
+const PROSE_FIELD_CLASS = "min-h-[96px] text-[15px] leading-relaxed";
+
+const SECTION_ANCHOR: Record<string, string> = {
+  "collateral-summary": "collateral",
+  formulation: "clinical-formulation",
+};
+
+function scrollReportSectionIntoView(sectionId: string) {
+  if (typeof document === "undefined") return;
+  const anchor = document.getElementById(SECTION_ANCHOR[sectionId] ?? sectionId);
+  anchor?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
 
 const RECOMMENDATIONS_SECTION = {
   id: "recommendations",
@@ -356,7 +401,8 @@ async function streamSse(
   url: string,
   body: Record<string, unknown>,
   onDelta: (delta: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onReplace?: (text: string) => void
 ): Promise<void> {
   const response = await fetch(url, {
     method: "POST",
@@ -394,8 +440,17 @@ async function streamSse(
       const data = line.slice(6).trim();
       if (data === "[DONE]") return;
       try {
-        const parsed = JSON.parse(data) as { delta?: string; error?: string };
+        const parsed = JSON.parse(data) as {
+          delta?: string;
+          error?: string;
+          content?: string;
+          replaceContent?: boolean;
+        };
         if (parsed.error) throw new Error(parsed.error);
+        if (typeof parsed.content === "string" && onReplace) {
+          onReplace(parsed.content);
+          continue;
+        }
         if (typeof parsed.delta === "string" && parsed.delta.length) {
           onDelta(parsed.delta);
         }
@@ -508,41 +563,73 @@ function buildAdhdEngineContextBlock(args: {
 
 function CriterionRow({
   code,
+  domain,
   label,
   state,
   onChange,
 }: {
   code: string;
+  domain: string;
   label: string;
   state: AdhdCriterionState;
   onChange: (s: AdhdCriterionState) => void;
 }) {
+  const title = domain.replace(new RegExp(`^${code}\\s+`), "");
+
   return (
-    <div className="flex items-start justify-between gap-3 border-b border-border/50 py-2">
-      <div className="min-w-0">
-        <span className="text-base font-medium text-foreground">{code}</span>
-        <span className="ml-2 text-base text-muted-foreground">{label}</span>
-      </div>
-      <div className="flex shrink-0 gap-1">
-        {(["met", "not-met", "unset"] as AdhdCriterionState[]).map((opt) => (
-          <button
-            key={opt}
-            type="button"
-            onClick={() => onChange(opt)}
-            className={cn(
-              "rounded px-2 py-0.5 text-xs",
-              state === opt
-                ? opt === "met"
-                  ? "bg-emerald-600 text-white"
-                  : opt === "not-met"
-                    ? "bg-slate-600 text-white"
-                    : "bg-muted text-foreground"
-                : "bg-muted/50 text-muted-foreground hover:bg-muted"
-            )}
-          >
-            {opt === "met" ? "Met" : opt === "not-met" ? "Not met" : "Unset"}
-          </button>
-        ))}
+    <div
+      className={cn(
+        "rounded-2xl border px-4 py-4 transition-colors sm:px-5",
+        state === "met"
+          ? "border-[#5a8f6a]/70 bg-[#143028]/70"
+          : state === "not-met"
+            ? "border-[#8a5a5a]/55 bg-[#2a1818]/35"
+            : "border-[#2c455f] bg-[#12263a]/55"
+      )}
+    >
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between lg:gap-6">
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+            <span className="inline-flex min-w-[2.75rem] items-center justify-center rounded-md bg-[#0f1f30] px-2 py-1 text-[15px] font-semibold tracking-wide text-[#9fc3f2]">
+              {code}
+            </span>
+            <p className="text-[20px] font-semibold leading-snug tracking-tight text-[#f4f8fc]">
+              {title}
+            </p>
+          </div>
+          <p className="text-[17px] leading-relaxed text-[#9eb2c6]">{label}</p>
+        </div>
+        <div
+          className="grid w-full shrink-0 grid-cols-3 gap-2 sm:w-auto sm:min-w-[20rem]"
+          role="group"
+          aria-label={`${code} rating`}
+        >
+          {(
+            [
+              ["met", "Met"],
+              ["not-met", "Not met"],
+              ["unset", "Unset"],
+            ] as const
+          ).map(([opt, optLabel]) => (
+            <button
+              key={opt}
+              type="button"
+              onClick={() => onChange(opt)}
+              className={cn(
+                "rounded-xl border px-3 py-3 text-[16px] font-semibold transition-colors",
+                state === opt
+                  ? opt === "met"
+                    ? "border-[#7eb98e] bg-[#1d4a34] text-[#e8f6ec]"
+                    : opt === "not-met"
+                      ? "border-[#c48a8a] bg-[#4a2828] text-[#f6e8e8]"
+                      : "border-[#9fc3f2] bg-[#16324c] text-[#eaf1f8]"
+                  : "border-[#2c455f] bg-[#0f1f30] text-[#b7c9db] hover:border-[#4a6a8a] hover:text-[#eaf1f8]"
+              )}
+            >
+              {optLabel}
+            </button>
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -561,7 +648,7 @@ function DetailField({
 }) {
   return (
     <label className="block space-y-1 text-base">
-      <span className="text-muted-foreground">{label}</span>
+      <span className="text-xs font-normal uppercase tracking-wide text-[#849aaf]">{label}</span>
       <input
         className={INPUT_CLASS}
         value={value}
@@ -596,6 +683,8 @@ type AdhdSavedState = {
   lastSaved?: string;
   finalPackageReady?: boolean;
   finalizeReviewRuns?: ReviewRun[];
+  referralContact?: ReferralDoctor | null;
+  correspondence?: CorrespondenceRecord | null;
 };
 
 function adhdSavedStateHasResumableContent(state: AdhdSavedState): boolean {
@@ -798,10 +887,12 @@ export default function AdhdReportPage() {
   const [sectionTexts, setSectionTexts] = useState<Record<SectionId, string>>(emptySectionTexts);
   const [sectionGenerating, setSectionGenerating] =
     useState<Record<SectionId, boolean>>(emptySectionGenerating);
-  /** Aborts in-flight section / formulation / recommendations generation. */
-  const generateAbortRef = useRef<AbortController | null>(null);
-  /** Bumped on reset (before abort) and at each generate start; writers check via applyIfCurrent. */
+  /** Bumped on reset / patient switch so in-flight writers cannot land on a cleared report. */
   const genSessionRef = useRef(0);
+  /** One in-flight request per section. Starting formulation must not cancel recommendations. */
+  const targetAbortRef = useRef<Record<string, AbortController>>({});
+  const targetTokenRef = useRef<Record<string, number>>({});
+  const targetTokenSeqRef = useRef(0);
   /** Bumped on reset and at Generate-all start; stops the bulk loop from continuing after a wipe. */
   const bulkRunRef = useRef(0);
   const lastHydratedPatientIdRef = useRef<string | null>(null);
@@ -815,13 +906,29 @@ export default function AdhdReportPage() {
     return true;
   }, []);
 
-  const beginGenerateSession = useCallback((): { session: number; signal: AbortSignal } => {
-    // Close the gate first so any mid-flight handler from the prior session cannot write.
-    const session = ++genSessionRef.current;
-    generateAbortRef.current?.abort();
+  const beginTargetRequest = useCallback((key: string): { session: number; token: number; signal: AbortSignal } => {
+    targetAbortRef.current[key]?.abort();
     const controller = new AbortController();
-    generateAbortRef.current = controller;
-    return { session, signal: controller.signal };
+    targetAbortRef.current[key] = controller;
+    const token = ++targetTokenSeqRef.current;
+    targetTokenRef.current[key] = token;
+    return { session: genSessionRef.current, token, signal: controller.signal };
+  }, []);
+
+  const applyIfTarget = useCallback(
+    (session: number, key: string, token: number, fn: () => void): boolean => {
+      if (genSessionRef.current !== session) return false;
+      if (targetTokenRef.current[key] !== token) return false;
+      fn();
+      return true;
+    },
+    []
+  );
+
+  const abortAllGeneration = useCallback(() => {
+    genSessionRef.current += 1;
+    for (const controller of Object.values(targetAbortRef.current)) controller.abort();
+    targetAbortRef.current = {};
   }, []);
 
   const [divaState, setDivaState] = useState<DivaState>("not-administered");
@@ -848,6 +955,8 @@ export default function AdhdReportPage() {
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
   const [pdfPreviewError, setPdfPreviewError] = useState<string | null>(null);
   const [finalPackageReady, setFinalPackageReady] = useState(false);
+  const [referralContact, setReferralContact] = useState<ReferralDoctor | null>(null);
+  const [correspondence, setCorrespondence] = useState<CorrespondenceRecord | null>(null);
   const [sendDrawerOpen, setSendDrawerOpen] = useState(false);
   const [todayOpen, setTodayOpen] = useState(true);
   const [finalizeReviewRuns, setFinalizeReviewRuns] = useState<ReviewRun[]>([]);
@@ -927,17 +1036,23 @@ export default function AdhdReportPage() {
     ]
   );
 
+  const reportedClient = useMemo(
+    () => fillEmptyClientFields(patientDetails, extractClientDemographicsFromNotes(rawNotes)),
+    [patientDetails, rawNotes]
+  );
+  const reportedDetails = reportedClient.next;
+
   const input = useMemo<AdhdClinicianInput>(
     () => ({
-      childName: patientDetails.clientName || "the child",
-      ageYears: ageYearsFromDob(patientDetails.dob),
-      chronologicalAgeLabel: chronologicalAgeLabel(patientDetails.dob),
-      yearLevel: patientDetails.yearLevel,
-      school: patientDetails.school,
-      parent1: patientDetails.parent1,
-      parent2: patientDetails.parent2,
-      parent1Relationship: patientDetails.parent1Relationship,
-      parent2Relationship: patientDetails.parent2Relationship,
+      childName: reportedDetails.clientName || "the child",
+      ageYears: ageYearsFromDob(reportedDetails.dob),
+      chronologicalAgeLabel: chronologicalAgeLabel(reportedDetails.dob),
+      yearLevel: reportedDetails.yearLevel,
+      school: reportedDetails.school,
+      parent1: reportedDetails.parent1,
+      parent2: reportedDetails.parent2,
+      parent1Relationship: reportedDetails.parent1Relationship,
+      parent2Relationship: reportedDetails.parent2Relationship,
       attendingParents,
       assessmentDate,
       assessmentModality: modalityLabel(assessmentModality),
@@ -952,14 +1067,14 @@ export default function AdhdReportPage() {
       mentalHealthGreenLight,
     }),
     [
-      patientDetails.clientName,
-      patientDetails.dob,
-      patientDetails.yearLevel,
-      patientDetails.school,
-      patientDetails.parent1,
-      patientDetails.parent2,
-      patientDetails.parent1Relationship,
-      patientDetails.parent2Relationship,
+      reportedDetails.clientName,
+      reportedDetails.dob,
+      reportedDetails.yearLevel,
+      reportedDetails.school,
+      reportedDetails.parent1,
+      reportedDetails.parent2,
+      reportedDetails.parent1Relationship,
+      reportedDetails.parent2Relationship,
       attendingParents,
       assessmentDate,
       assessmentModality,
@@ -1001,32 +1116,37 @@ export default function AdhdReportPage() {
 
   const generationBody = useMemo(
     () => ({
-      clientName: patientDetails.clientName,
-      pronouns: patientDetails.pronouns,
-      chronologicalAge: chronologicalAgeLabel(patientDetails.dob),
-      yearLevel: patientDetails.yearLevel,
-      school: patientDetails.school,
-      parent1: patientDetails.parent1,
-      parent2: patientDetails.parent2,
-      parent1Relationship: patientDetails.parent1Relationship,
-      parent2Relationship: patientDetails.parent2Relationship,
+      clientName: reportedDetails.clientName,
+      pronouns: reportedDetails.pronouns,
+      chronologicalAge: chronologicalAgeLabel(reportedDetails.dob),
+      yearLevel: reportedDetails.yearLevel,
+      school: reportedDetails.school,
+      parent1: reportedDetails.parent1,
+      parent2: reportedDetails.parent2,
+      parent1Relationship: reportedDetails.parent1Relationship,
+      parent2Relationship: reportedDetails.parent2Relationship,
       attendingParents,
       assessmentDate,
       assessmentModality: modalityLabel(assessmentModality),
-      dob: patientDetails.dob,
+      dob: reportedDetails.dob,
       rawNotes,
-      ...collateralPayload,
+      collateralContent: [
+        collateralPayload.collateralContent,
+        formatOmittedCollateralNotice(collateralPayload.omittedCollateralDocuments),
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
     }),
     [
-      patientDetails.clientName,
-      patientDetails.pronouns,
-      patientDetails.dob,
-      patientDetails.yearLevel,
-      patientDetails.school,
-      patientDetails.parent1,
-      patientDetails.parent2,
-      patientDetails.parent1Relationship,
-      patientDetails.parent2Relationship,
+      reportedDetails.clientName,
+      reportedDetails.pronouns,
+      reportedDetails.dob,
+      reportedDetails.yearLevel,
+      reportedDetails.school,
+      reportedDetails.parent1,
+      reportedDetails.parent2,
+      reportedDetails.parent1Relationship,
+      reportedDetails.parent2Relationship,
       attendingParents,
       assessmentDate,
       assessmentModality,
@@ -1037,15 +1157,15 @@ export default function AdhdReportPage() {
 
   const clinicianLock = useMemo(
     () => ({
-      childName: patientDetails.clientName,
-      chronologicalAge: chronologicalAgeLabel(patientDetails.dob),
-      ageYears: ageYearsFromDob(patientDetails.dob),
-      yearLevel: patientDetails.yearLevel,
-      school: patientDetails.school,
-      parent1: patientDetails.parent1,
-      parent2: patientDetails.parent2,
-      parent1Relationship: patientDetails.parent1Relationship,
-      parent2Relationship: patientDetails.parent2Relationship,
+      childName: reportedDetails.clientName,
+      chronologicalAge: chronologicalAgeLabel(reportedDetails.dob),
+      ageYears: ageYearsFromDob(reportedDetails.dob),
+      yearLevel: reportedDetails.yearLevel,
+      school: reportedDetails.school,
+      parent1: reportedDetails.parent1,
+      parent2: reportedDetails.parent2,
+      parent1Relationship: reportedDetails.parent1Relationship,
+      parent2Relationship: reportedDetails.parent2Relationship,
       attendingParents,
       assessmentDate,
       assessmentModality: modalityLabel(assessmentModality),
@@ -1065,14 +1185,14 @@ export default function AdhdReportPage() {
       threshold: pipeline.presentation.threshold,
     }),
     [
-      patientDetails.clientName,
-      patientDetails.dob,
-      patientDetails.yearLevel,
-      patientDetails.school,
-      patientDetails.parent1,
-      patientDetails.parent2,
-      patientDetails.parent1Relationship,
-      patientDetails.parent2Relationship,
+      reportedDetails.clientName,
+      reportedDetails.dob,
+      reportedDetails.yearLevel,
+      reportedDetails.school,
+      reportedDetails.parent1,
+      reportedDetails.parent2,
+      reportedDetails.parent1Relationship,
+      reportedDetails.parent2Relationship,
       attendingParents,
       assessmentDate,
       assessmentModality,
@@ -1088,46 +1208,148 @@ export default function AdhdReportPage() {
     ]
   );
 
-  const generateSection = useCallback(
-    async (sectionId: SectionId, route: string) => {
-      const { session, signal } = beginGenerateSession();
+  const collateralDocsRef = useRef(collateralDocs);
+  const collateralLoadRef = useRef<Promise<CollateralDoc[]> | null>(null);
+  useEffect(() => {
+    collateralDocsRef.current = collateralDocs;
+  }, [collateralDocs]);
 
-      applyIfCurrent(session, () => {
+  const ensureCollateralDocsForGenerate = useCallback(async (): Promise<CollateralDoc[]> => {
+    if (collateralLoadRef.current) return collateralLoadRef.current;
+    const run = (async () => {
+      const docs = collateralDocsRef.current;
+      const patientId = cliniko?.patientId?.trim();
+      if (!patientId || !docs.some(collateralDocNeedsPdfBytes)) return docs;
+      setClinikoNotice("Loading collateral files before generation.");
+      try {
+        const result = await importClinikoAttachmentsIntoCollateral({
+          patientId,
+          existingDocs: docs,
+          asrsOnly: false,
+        });
+        if (!result.additions.length) return collateralDocsRef.current;
+        const merged = mergeImportedCollateralDocs(collateralDocsRef.current, result.additions);
+        collateralDocsRef.current = merged;
+        setCollateralDocs(merged);
+        return merged;
+      } catch (err) {
+        console.warn("[Texlex] Could not load Cliniko collateral PDFs before generate:", err);
+        return collateralDocsRef.current;
+      }
+    })().finally(() => {
+      collateralLoadRef.current = null;
+    });
+    collateralLoadRef.current = run;
+    return run;
+  }, [cliniko?.patientId]);
+
+  const publishReportedClientDetails = useCallback(
+    (notes: string = rawNotes) => {
+      const result =
+        notes === rawNotes
+          ? reportedClient
+          : fillEmptyClientFields(patientDetails, extractClientDemographicsFromNotes(notes));
+      if (!result.filled.length) return "";
+      touch();
+      setPatientDetails(result.next);
+      return `Filled from the raw notes: ${result.filled.join(", ")}.`;
+    },
+    [patientDetails, rawNotes, reportedClient, touch]
+  );
+
+  const generateSection = useCallback(
+    async (sectionId: SectionId, route: string): Promise<string | null> => {
+      const detailsNote = publishReportedClientDetails();
+      let collateralRequest: ReturnType<typeof buildCollateralPdfPayload> | null = null;
+      let collateralDocsForRequest = collateralDocsRef.current;
+      scrollReportSectionIntoView(sectionId);
+      if (sectionId === "collateral-summary") {
         setSectionGenerating((prev) => ({ ...prev, [sectionId]: true }));
-        setSectionTexts((prev) => ({ ...prev, [sectionId]: "" }));
+        collateralDocsForRequest = await ensureCollateralDocsForGenerate();
+        collateralRequest = buildCollateralPdfPayload(collateralDocsForRequest);
+        if (
+          collateralRequest.pendingCollateralDocuments.length > 0 &&
+          collateralRequest.collateralPdfDocuments.length === 0
+        ) {
+          const names = collateralRequest.pendingCollateralDocuments
+            .map((doc) => doc.filename)
+            .join(", ");
+          const message = `Collateral files are listed but not loaded (${names}). Generation did not start.`;
+          setSectionGenerating((prev) => ({ ...prev, [sectionId]: false }));
+          setClinikoNotice(message);
+          return message;
+        }
+      }
+      const { session, token, signal } = beginTargetRequest(sectionId);
+      const live = (fn: () => void) => applyIfTarget(session, sectionId, token, fn);
+      const body =
+        sectionId === "collateral-summary" && collateralRequest
+          ? {
+              ...generationBody,
+              collateralContent: [
+                buildCollateralManifestForApi(collateralDocsForRequest),
+                formatOmittedCollateralNotice(collateralRequest.omittedCollateralDocuments),
+              ]
+                .filter(Boolean)
+                .join("\n\n"),
+              collateralPdfDocuments: collateralRequest.collateralPdfDocuments,
+              unsupportedCollateralDocuments: collateralRequest.unsupportedCollateralDocuments,
+              pendingCollateralDocuments: collateralRequest.pendingCollateralDocuments,
+            }
+          : generationBody;
+
+      live(() => {
+        setSectionGenerating((prev) => ({ ...prev, [sectionId]: true }));
+        if (sectionId === "collateral-summary" && collateralRequest) {
+          const note = formatOmittedCollateralNotice(collateralRequest.omittedCollateralDocuments);
+          const combined = [detailsNote, note].filter(Boolean).join(" ");
+          if (combined) setClinikoNotice(combined);
+        } else if (detailsNote) {
+          setClinikoNotice(detailsNote);
+        }
       });
 
+      let started = false;
       try {
         await streamSse(
           route,
-          generationBody,
+          body,
           (delta) => {
-            applyIfCurrent(session, () => {
+            const wrote = live(() => {
               setSectionTexts((prev) => ({
                 ...prev,
-                [sectionId]: prev[sectionId] + delta,
+                [sectionId]: started ? prev[sectionId] + delta : delta,
               }));
             });
+            if (wrote) started = true;
           },
-          signal
+          signal,
+          (finalText) => {
+            const wrote = live(() => {
+              setSectionTexts((prev) => ({ ...prev, [sectionId]: finalText }));
+            });
+            if (wrote) started = true;
+          }
         );
+        return null;
       } catch (err) {
-        if (signal.aborted) return;
+        if (signal.aborted) return null;
         const message = err instanceof Error ? err.message : "Generation failed";
-        applyIfCurrent(session, () => {
-          setSectionTexts((prev) => ({
-            ...prev,
-            [sectionId]: prev[sectionId] || message,
-          }));
-        });
+        live(() => setClinikoNotice(message));
+        return message;
       } finally {
-        // Busy-flag clear is best-effort for this session; reset clears flags directly.
-        applyIfCurrent(session, () => {
+        live(() => {
           setSectionGenerating((prev) => ({ ...prev, [sectionId]: false }));
         });
       }
     },
-    [applyIfCurrent, beginGenerateSession, generationBody]
+    [
+      applyIfTarget,
+      beginTargetRequest,
+      ensureCollateralDocsForGenerate,
+      generationBody,
+      publishReportedClientDetails,
+    ]
   );
 
   const [sessionSectionsGenerating, setSessionSectionsGenerating] = useState(false);
@@ -1150,17 +1372,38 @@ export default function AdhdReportPage() {
       touch();
       setRawNotes(mergedNotes);
 
+      const fromTranscript = fillEmptyClientFields(
+        patientDetails,
+        extractClientDemographicsFromNotes(mergedNotes)
+      );
+      if (fromTranscript.filled.length) {
+        touch();
+        setPatientDetails(fromTranscript.next);
+      }
+      const filledDetails = fromTranscript.next;
       const body = {
         ...generationBody,
         rawNotes: mergedNotes,
+        clientName: filledDetails.clientName,
+        pronouns: filledDetails.pronouns,
+        chronologicalAge: chronologicalAgeLabel(filledDetails.dob),
+        yearLevel: filledDetails.yearLevel,
+        school: filledDetails.school,
+        parent1: filledDetails.parent1,
+        parent2: filledDetails.parent2,
+        parent1Relationship: filledDetails.parent1Relationship,
+        parent2Relationship: filledDetails.parent2Relationship,
+        dob: filledDetails.dob,
       };
 
-      const { session, signal } = beginGenerateSession();
+      const batch = beginTargetRequest("session-narrative");
       setSessionSectionsGenerating(true);
       try {
         for (const section of SESSION_NARRATIVE_SECTIONS) {
-          if (signal.aborted) return;
-          applyIfCurrent(session, () => {
+          if (batch.signal.aborted || genSessionRef.current !== batch.session) return;
+          const { session, token, signal } = beginTargetRequest(section.id);
+          const live = (fn: () => void) => applyIfTarget(session, section.id, token, fn);
+          live(() => {
             setSectionGenerating((prev) => ({ ...prev, [section.id]: true }));
             setSectionTexts((prev) => ({ ...prev, [section.id]: "" }));
           });
@@ -1169,7 +1412,7 @@ export default function AdhdReportPage() {
               section.route,
               body,
               (delta) => {
-                applyIfCurrent(session, () => {
+                live(() => {
                   setSectionTexts((prev) => ({
                     ...prev,
                     [section.id]: prev[section.id] + delta,
@@ -1179,23 +1422,39 @@ export default function AdhdReportPage() {
               signal
             );
           } finally {
-            applyIfCurrent(session, () => {
+            live(() => {
               setSectionGenerating((prev) => ({ ...prev, [section.id]: false }));
             });
           }
         }
       } finally {
-        applyIfCurrent(session, () => setSessionSectionsGenerating(false));
+        applyIfTarget(batch.session, "session-narrative", batch.token, () =>
+          setSessionSectionsGenerating(false)
+        );
       }
     },
-    [applyIfCurrent, beginGenerateSession, generationBody, rawNotes, touch]
+    [applyIfTarget, beginTargetRequest, generationBody, patientDetails, rawNotes, touch]
   );
 
-  const generateFormulation = useCallback(async () => {
-    const { session, signal } = beginGenerateSession();
-    applyIfCurrent(session, () => {
+  const generateFormulation = useCallback(async (): Promise<string | null> => {
+    scrollReportSectionIntoView("formulation");
+    const detailsNote = publishReportedClientDetails();
+    const docs = await ensureCollateralDocsForGenerate();
+    const formulationCollateral = buildCollateralPdfPayload(docs);
+    const { session, token, signal } = beginTargetRequest("formulation");
+    const live = (fn: () => void) => applyIfTarget(session, "formulation", token, fn);
+    live(() => {
       setFormulationGenerating(true);
-      setFormulation("");
+      const note = formatOmittedCollateralNotice(formulationCollateral.omittedCollateralDocuments);
+      const pending =
+        formulationCollateral.pendingCollateralDocuments.length > 0 &&
+        formulationCollateral.collateralPdfDocuments.length === 0
+          ? `Collateral files are listed but not loaded (${formulationCollateral.pendingCollateralDocuments
+              .map((doc) => doc.filename)
+              .join(", ")}).`
+          : "";
+      const combined = [detailsNote, pending, note].filter(Boolean).join(" ");
+      if (combined) setClinikoNotice(combined);
     });
     try {
       const res = await fetch("/api/generate/adhd-formulation", {
@@ -1203,10 +1462,10 @@ export default function AdhdReportPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: pipeline.formulationPrompt,
-          clientName: patientDetails.clientName,
+          clientName: reportedDetails.clientName,
           rawNotes,
           clinicianLock,
-          ...collateralPayload,
+          ...formulationCollateral,
         }),
         signal,
       });
@@ -1215,25 +1474,27 @@ export default function AdhdReportPage() {
         throw new Error(data.error || "Formulation generation failed");
       }
       if (data.text) {
-        applyIfCurrent(session, () => setFormulation(data.text!));
+        live(() => setFormulation(data.text!));
       }
+      return null;
     } catch (err) {
-      if (signal.aborted) return;
-      if (err instanceof DOMException && err.name === "AbortError") return;
-      if (err instanceof Error && err.name === "AbortError") return;
-      applyIfCurrent(session, () => {
-        setFormulation(err instanceof Error ? err.message : "Formulation generation failed");
-      });
+      if (signal.aborted) return null;
+      if (err instanceof DOMException && err.name === "AbortError") return null;
+      if (err instanceof Error && err.name === "AbortError") return null;
+      const message = err instanceof Error ? err.message : "Formulation generation failed";
+      live(() => setClinikoNotice(message));
+      return message;
     } finally {
-      applyIfCurrent(session, () => setFormulationGenerating(false));
+      live(() => setFormulationGenerating(false));
     }
   }, [
-    applyIfCurrent,
-    beginGenerateSession,
+    applyIfTarget,
+    beginTargetRequest,
     clinicianLock,
-    collateralPayload,
+    ensureCollateralDocsForGenerate,
     pipeline.formulationPrompt,
-    patientDetails.clientName,
+    publishReportedClientDetails,
+    reportedDetails.clientName,
     rawNotes,
   ]);
 
@@ -1258,20 +1519,21 @@ export default function AdhdReportPage() {
     });
   }, [applyIfCurrent, pipeline.recommendations, touch]);
 
-  const generateRecommendationsFromNotes = useCallback(async () => {
+  const generateRecommendationsFromNotes = useCallback(async (): Promise<string | null> => {
+    scrollReportSectionIntoView("recommendations");
+    const detailsNote = publishReportedClientDetails();
     if (rawNotes.trim().length < 20) {
-      setClinikoNotice(
-        "Raw clinical notes need at least 20 characters before generating recommendations."
-      );
-      return;
+      const message = "Raw clinical notes need at least 20 characters before generating recommendations.";
+      setClinikoNotice(message);
+      return message;
     }
-    const { session, signal } = beginGenerateSession();
-    applyIfCurrent(session, () => {
+    const { session, token, signal } = beginTargetRequest("recommendations");
+    const live = (fn: () => void) => applyIfTarget(session, "recommendations", token, fn);
+    live(() => {
       setSectionGenerating((prev) => ({ ...prev, recommendations: true }));
-      setSectionTexts((prev) => ({ ...prev, recommendations: "" }));
-      setClinikoNotice("");
       touch();
     });
+    let started = false;
     try {
       const engineContext = buildAdhdEngineContextBlock({
         presentation: pipeline.presentation.presentation,
@@ -1291,24 +1553,24 @@ export default function AdhdReportPage() {
       await streamAdhdRecommendationsSse(
         "/api/generate/adhd-recommendations",
         {
-          clientName: patientDetails.clientName,
-          pronouns: patientDetails.pronouns,
-          chronologicalAge: chronologicalAgeLabel(patientDetails.dob),
-          yearLevel: patientDetails.yearLevel,
-          school: patientDetails.school,
+          clientName: reportedDetails.clientName,
+          pronouns: reportedDetails.pronouns,
+          chronologicalAge: chronologicalAgeLabel(reportedDetails.dob),
+          yearLevel: reportedDetails.yearLevel,
+          school: reportedDetails.school,
           referringPractitioner: patientDetails.referringPractitioner,
           referringPractitionerType: patientDetails.referringPractitionerType,
           rawNotes,
           formulation,
           engineContext,
-          ageYears: ageYearsFromDob(patientDetails.dob),
+          ageYears: ageYearsFromDob(reportedDetails.dob),
           diagnosticConclusion,
           patientDetails: {
-            clientName: patientDetails.clientName,
-            pronouns: patientDetails.pronouns,
-            chronologicalAge: chronologicalAgeLabel(patientDetails.dob),
-            yearLevel: patientDetails.yearLevel,
-            school: patientDetails.school,
+            clientName: reportedDetails.clientName,
+            pronouns: reportedDetails.pronouns,
+            chronologicalAge: chronologicalAgeLabel(reportedDetails.dob),
+            yearLevel: reportedDetails.yearLevel,
+            school: reportedDetails.school,
             referringPractitioner: patientDetails.referringPractitioner,
             referringPractitionerType: patientDetails.referringPractitionerType,
           },
@@ -1319,16 +1581,17 @@ export default function AdhdReportPage() {
           },
         },
         (delta) => {
-          applyIfCurrent(session, () => {
+          const wrote = live(() => {
             setSectionTexts((prev) => ({
               ...prev,
-              recommendations: (prev.recommendations ?? "") + delta,
+              recommendations: started ? (prev.recommendations ?? "") + delta : delta,
             }));
           });
+          if (wrote) started = true;
         },
         (finalContent) => {
           if (!finalContent) return;
-          applyIfCurrent(session, () => {
+          live(() => {
             setSectionTexts((prev) => ({
               ...prev,
               recommendations: finalContent,
@@ -1337,38 +1600,43 @@ export default function AdhdReportPage() {
         },
         signal
       );
-      applyIfCurrent(session, () => {
+      live(() => {
         setClinikoNotice(
-          "Recommendations drafted in Texlex clinical voice from the raw notes. Review before finalising."
+          [
+            detailsNote,
+            "Recommendations drafted in Texlex clinical voice from the raw notes. Review before finalising.",
+          ]
+            .filter(Boolean)
+            .join(" ")
         );
       });
+      return null;
     } catch (err) {
-      if (signal.aborted) return;
-      if (err instanceof DOMException && err.name === "AbortError") return;
-      if (err instanceof Error && err.name === "AbortError") return;
-      applyIfCurrent(session, () => {
-        setClinikoNotice(
-          err instanceof Error ? err.message : "Recommendations generation failed"
-        );
-      });
+      if (signal.aborted) return null;
+      if (err instanceof DOMException && err.name === "AbortError") return null;
+      if (err instanceof Error && err.name === "AbortError") return null;
+      const message = err instanceof Error ? err.message : "Recommendations generation failed";
+      live(() => setClinikoNotice(message));
+      return message;
     } finally {
-      applyIfCurrent(session, () => {
+      live(() => {
         setSectionGenerating((prev) => ({ ...prev, recommendations: false }));
       });
     }
   }, [
-    applyIfCurrent,
-    beginGenerateSession,
+    applyIfTarget,
+    beginTargetRequest,
     criteriaStates,
     divaState,
     formulation,
-    patientDetails.clientName,
-    patientDetails.dob,
-    patientDetails.pronouns,
     patientDetails.referringPractitioner,
     patientDetails.referringPractitionerType,
-    patientDetails.school,
-    patientDetails.yearLevel,
+    publishReportedClientDetails,
+    reportedDetails.clientName,
+    reportedDetails.dob,
+    reportedDetails.pronouns,
+    reportedDetails.school,
+    reportedDetails.yearLevel,
     pipeline.counts.hyperactivityMet,
     pipeline.counts.hyperactivityTotal,
     pipeline.counts.inattentionMet,
@@ -1390,21 +1658,31 @@ export default function AdhdReportPage() {
     }
     const runId = ++bulkRunRef.current;
     const totalSteps = NARRATIVE_SECTIONS.length + 2;
+    const sizeNote = formatOmittedCollateralNotice(collateralPayload.omittedCollateralDocuments);
+    const problems: string[] = [];
     setBulkRunning(true);
     setBulkLabel(`Generating 1 of ${totalSteps} - ${NARRATIVE_SECTIONS[0]!.label}`);
+    if (sizeNote) setClinikoNotice(sizeNote);
     try {
       for (let i = 0; i < NARRATIVE_SECTIONS.length; i++) {
         if (bulkRunRef.current !== runId) return;
         const section = NARRATIVE_SECTIONS[i]!;
         setBulkLabel(`Generating ${i + 1} of ${totalSteps} - ${section.label}`);
-        await generateSection(section.id, section.route);
+        const sectionError = await generateSection(section.id, section.route);
+        if (sectionError) problems.push(`${section.label}: ${sectionError}`);
       }
       if (bulkRunRef.current !== runId) return;
       setBulkLabel(`Generating ${NARRATIVE_SECTIONS.length + 1} of ${totalSteps} - Formulation`);
-      await generateFormulation();
+      const formulationError = await generateFormulation();
+      if (formulationError) problems.push(`Formulation: ${formulationError}`);
       if (bulkRunRef.current !== runId) return;
       setBulkLabel(`Generating ${totalSteps} of ${totalSteps} - Recommendations`);
-      await generateRecommendationsFromNotes();
+      const recommendationsError = await generateRecommendationsFromNotes();
+      if (recommendationsError) problems.push(`Recommendations: ${recommendationsError}`);
+      if (bulkRunRef.current !== runId) return;
+      if (problems.length) {
+        setClinikoNotice([sizeNote, ...problems].filter(Boolean).join(" "));
+      }
     } catch (err) {
       if (bulkRunRef.current !== runId) return;
       setClinikoNotice(err instanceof Error ? err.message : "Generate all failed");
@@ -1416,6 +1694,7 @@ export default function AdhdReportPage() {
     }
   }, [
     collateralPayload.collateralPdfDocuments.length,
+    collateralPayload.omittedCollateralDocuments,
     generateFormulation,
     generateRecommendationsFromNotes,
     generateSection,
@@ -1447,6 +1726,8 @@ export default function AdhdReportPage() {
       lastSaved: new Date().toISOString(),
       finalPackageReady,
       finalizeReviewRuns: finalizeReviewRuns.slice(-20),
+      referralContact,
+      correspondence,
     }),
     [
       patientDetails,
@@ -1469,6 +1750,8 @@ export default function AdhdReportPage() {
       formulation,
       finalPackageReady,
       finalizeReviewRuns,
+      referralContact,
+      correspondence,
     ]
   );
 
@@ -1591,12 +1874,11 @@ export default function AdhdReportPage() {
 
   const resetAllReportState = useCallback(() => {
     // Close the gate before abort so mid-flight handlers cannot treat the old token as current.
-    genSessionRef.current += 1;
+    abortAllGeneration();
     bulkRunRef.current += 1;
-    generateAbortRef.current?.abort();
-    generateAbortRef.current = null;
     lastHydratedPatientIdRef.current = null;
     suppressAutosaveRef.current = true;
+    clearTexlexSectionOpenState();
     setReportEpoch((epoch) => epoch + 1);
 
     // Clear busy flags here — do not rely on stale generate finally blocks (gated away).
@@ -1608,6 +1890,7 @@ export default function AdhdReportPage() {
     setPatientDetails(patientDetailsAfterNewReport());
     setCliniko(null);
     setClinikoIntakeResetKey((key) => key + 1);
+    setTodayOpen(true);
     setRawNotes("");
     setCollateralDocs([]);
     setSectionTexts(emptySectionTexts());
@@ -1635,6 +1918,8 @@ export default function AdhdReportPage() {
     setPdfPreviewOpen(false);
     setPdfPreviewError(null);
     setFinalPackageReady(false);
+    setReferralContact(null);
+    setCorrespondence(null);
     setFinalizeReviewRuns([]);
     setFinalizeReviewing(false);
     setFinalizeReviewError(null);
@@ -1646,16 +1931,14 @@ export default function AdhdReportPage() {
       return null;
     });
     window.scrollTo({ top: 0, behavior: "auto" });
-  }, []);
+  }, [abortAllGeneration]);
 
   /** Save + clear clinical content when calendar/search loads a different patient. */
   const prepareClinikoPatientSwitch = useCallback(
     async (_nextPatientId: string) => {
       await persistDraftBeforeSwitch();
-      genSessionRef.current += 1;
+      abortAllGeneration();
       bulkRunRef.current += 1;
-      generateAbortRef.current?.abort();
-      generateAbortRef.current = null;
       lastHydratedPatientIdRef.current = null;
       suppressAutosaveRef.current = true;
 
@@ -1691,7 +1974,7 @@ export default function AdhdReportPage() {
       setLocalDraftRestoredNotice(null);
       setDraftResumePrompt(null);
     },
-    [persistDraftBeforeSwitch]
+    [abortAllGeneration, persistDraftBeforeSwitch]
   );
 
   const startNewReport = useCallback(async () => {
@@ -2288,6 +2571,8 @@ export default function AdhdReportPage() {
     setSectionTexts(nextSections);
     if (typeof state.lastSaved === "string") setLastSavedAt(state.lastSaved);
     setFinalPackageReady(state.finalPackageReady === true);
+    setReferralContact(parseReferralContact(state.referralContact));
+    setCorrespondence(parseCorrespondence(state.correspondence));
     if (Array.isArray(state.finalizeReviewRuns)) {
       setFinalizeReviewRuns(state.finalizeReviewRuns.slice(-20) as ReviewRun[]);
     }
@@ -2365,6 +2650,23 @@ export default function AdhdReportPage() {
     [assessmentDate, touch]
   );
 
+  const fillClientDetailsFromNotes = useCallback(() => {
+    const extracted = extractClientDemographicsFromNotes(rawNotes);
+    const found = Object.values(extracted).some((value) => value?.trim());
+    if (!found) {
+      setClinikoNotice("The notes do not state a name, date of birth, school, year level, or parent.");
+      return;
+    }
+    const { next, filled } = fillEmptyClientFields(patientDetails, extracted);
+    if (!filled.length) {
+      setClinikoNotice("Client details already has those facts. Empty fields were left as they are.");
+      return;
+    }
+    touch();
+    setPatientDetails(next);
+    setClinikoNotice(`Filled from the raw notes: ${filled.join(", ")}.`);
+  }, [patientDetails, rawNotes, touch]);
+
   // Silent localStorage restore on mount (navigation / crash safety net).
   useEffect(() => {
     if (localDraftHydratedRef.current) return;
@@ -2392,6 +2694,33 @@ export default function AdhdReportPage() {
 
   const persistLocalDraftNowRef = useRef(persistLocalDraftNow);
   persistLocalDraftNowRef.current = persistLocalDraftNow;
+  const buildSaveStateRef = useRef(buildSaveState);
+  buildSaveStateRef.current = buildSaveState;
+  const addressCloudReadyRef = useRef(false);
+  const addressSaveKey = JSON.stringify({
+    correspondence,
+    parentEmail: patientDetails.parentEmail,
+    parent2Email: patientDetails.parent2Email,
+    referringPractitionerEmail: patientDetails.referringPractitionerEmail,
+    referralEmail: referralContact?.email ?? "",
+  });
+
+  useEffect(() => {
+    if (!localDraftHydratedRef.current) return;
+    if (!addressCloudReadyRef.current) {
+      addressCloudReadyRef.current = true;
+      return;
+    }
+    const patientId = cliniko?.patientId;
+    if (!patientId) return;
+    const timer = window.setTimeout(() => {
+      const state = { ...buildSaveStateRef.current(), lastSaved: new Date().toISOString() };
+      void saveReportStateForEngine("adhd", patientId, state).then((ok) => {
+        if (ok) setLastCloudSavedAt(state.lastSaved);
+      });
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [addressSaveKey, cliniko?.patientId]);
 
   // Continuous localStorage autosave (debounced). Does not replace Supabase confirmed-save.
   useEffect(() => {
@@ -2562,7 +2891,7 @@ export default function AdhdReportPage() {
           : "";
 
   return (
-    <div className="min-h-screen bg-[var(--bg-page)] font-[family-name:var(--font-geist-sans,system-ui,Inter,sans-serif)] text-[16px] leading-[1.5] text-foreground">
+    <div className="texlex-report texlex-desk texlex-surface min-h-screen bg-[#102033] font-[family-name:var(--font-geist-sans,system-ui,Inter,sans-serif)] text-[23px] leading-[1.6] text-[#f4f8fc]">
       <TexlexReportHeader
         clientName={patientDetails.clientName}
         assessmentLabel="ADHD assessment"
@@ -2611,51 +2940,40 @@ export default function AdhdReportPage() {
         onToggleToday={() => setTodayOpen((v) => !v)}
         todayOpen={todayOpen}
         engineHomeHref="/adhd-engine"
+        restoreNotice={
+          localDraftRestoredNotice
+            ? {
+                message: `Draft restored — last saved ${formatLocalDraftClockTime(localDraftRestoredNotice.lastSaved)}`,
+                onDiscard: discardLocalDraftRestored,
+              }
+            : null
+        }
       />
 
       {clinikoNotice ? (
         <div className="flex justify-center px-6 pt-3">
-          <div className="w-full max-w-6xl rounded-md bg-amber-50 px-3 py-2 text-[15px] text-amber-900">
+          <div className="w-full max-w-[1760px] rounded-xl border border-[#2c455f] bg-[#16324c] px-4 py-2.5 text-[16px] text-[#eaf1f8]">
             {clinikoNotice}
-          </div>
-        </div>
-      ) : null}
-
-      {localDraftRestoredNotice ? (
-        <div className="flex justify-center border-b border-border/60 bg-muted/30 px-6 py-2">
-          <div className="flex w-full max-w-6xl flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-muted-foreground" aria-live="polite">
-              Draft restored — last saved{" "}
-              {formatLocalDraftClockTime(localDraftRestoredNotice.lastSaved)}
-            </p>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="h-7 px-2 text-xs text-muted-foreground"
-              onClick={discardLocalDraftRestored}
-            >
-              Discard
-            </Button>
           </div>
         </div>
       ) : null}
 
       {draftResumePrompt ? (
         <div
-          className="border-b border-amber-300/60 bg-amber-50 px-6 py-3 dark:border-amber-800/60 dark:bg-amber-950/30"
+          className="border-b border-[#2c455f] bg-[#12263a] px-6 py-3.5"
           role="dialog"
           aria-label="Resume draft"
         >
-          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-foreground">
+          <div className="mx-auto flex max-w-[1760px] flex-wrap items-center justify-between gap-3">
+            <p className="text-[16px] text-[#c5d4e4]">
               Resume previous draft for {draftResumePrompt.patientLabel}? Last saved{" "}
               {draftResumePrompt.lastSavedLabel}.
             </p>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-4">
               <Button
                 type="button"
                 size="sm"
+                className="h-9 px-4 text-[15px]"
                 onClick={() => {
                   const stored = draftResumePrompt.stored;
                   applyAdhdSavedState(stored);
@@ -2673,22 +2991,45 @@ export default function AdhdReportPage() {
               >
                 Resume
               </Button>
-              <Button
+              <button
                 type="button"
-                size="sm"
-                variant="outline"
+                className="text-[15px] font-semibold text-[#9fc3f2] underline-offset-4 hover:underline"
                 onClick={() => setDraftResumePrompt(null)}
               >
                 Discard
-              </Button>
+              </button>
             </div>
           </div>
         </div>
       ) : null}
 
-      <div className="flex justify-center px-6 py-6 pb-32">
-        <div className="grid w-full max-w-6xl grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
-          <div className="min-w-0 space-y-6 text-[15px] leading-[1.55]">
+      <div className="mx-auto flex max-w-[1760px] gap-6 px-5 py-6 pb-20">
+        <AdhdReportSidebarNav />
+
+        <main className="min-w-0 flex-1">
+          <div className="mx-auto max-w-[1180px] space-y-5 text-[23px] leading-[1.55]">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-[#2c455f]/80 bg-[#12263a]/70 px-4 py-2.5 text-[13px] text-[#9eb2c6]">
+              <span>
+                Presentation{" "}
+                <span className="font-semibold text-[#eaf1f8]">
+                  {pipeline.presentation.presentation ?? "Held open"}
+                </span>
+              </span>
+              <span>
+                IA{" "}
+                <span className="font-semibold text-[#eaf1f8]">
+                  {pipeline.counts.inattentionMet}/{pipeline.counts.inattentionTotal}
+                </span>
+              </span>
+              <span>
+                HI{" "}
+                <span className="font-semibold text-[#eaf1f8]">
+                  {pipeline.counts.hyperactivityMet}/{pipeline.counts.hyperactivityTotal}
+                </span>
+              </span>
+              <span>Threshold {pipeline.presentation.threshold}</span>
+            </div>
+
             {todayOpen ? (
               <section id="cliniko-calendar">
                 <ClinikoIntakeCard
@@ -2734,7 +3075,7 @@ export default function AdhdReportPage() {
             )}
 
             <section id="scribe">
-              <TexlexSectionHeading>Scribe</TexlexSectionHeading>
+              <TexlexSectionHeading className="mb-3">Scribe</TexlexSectionHeading>
               <TexlexScribe
                 key={reportEpoch}
                 sessionGenerating={sessionSectionsGenerating}
@@ -2759,10 +3100,16 @@ export default function AdhdReportPage() {
               onApply={applyImportedReport}
             />
 
-            <Card>
-              <CardContent className="space-y-4 pt-6">
+            <section id="patient-details">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <TexlexSectionHeading>Client details</TexlexSectionHeading>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Button type="button" variant="outline" size="sm" onClick={fillClientDetailsFromNotes}>
+                  Fill empty fields from notes
+                </Button>
+              </div>
+              <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
+                <CardContent className={cn(TEXLEX_SECTION_CONTENT_CLASS, "space-y-3")}>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                   <div className="space-y-1">
                     <DetailField
                       label="Client name"
@@ -2780,7 +3127,7 @@ export default function AdhdReportPage() {
                     />
                   </div>
                   <label className="block space-y-1 text-base">
-                    <span className="text-muted-foreground">Date of birth</span>
+                    <span className="text-xs font-normal uppercase tracking-wide text-[#849aaf]">Date of birth</span>
                     <input
                       type="date"
                       className={INPUT_CLASS}
@@ -2816,7 +3163,7 @@ export default function AdhdReportPage() {
                     }}
                   />
                   <label className="block space-y-1 text-base">
-                    <span className="text-muted-foreground">Report date</span>
+                    <span className="text-xs font-normal uppercase tracking-wide text-[#849aaf]">Report date</span>
                     <input
                       type="date"
                       className={INPUT_CLASS}
@@ -2828,7 +3175,7 @@ export default function AdhdReportPage() {
                     />
                   </label>
                   <label className="block space-y-1 text-base">
-                    <span className="text-muted-foreground">Date of assessment (date seen)</span>
+                    <span className="text-xs font-normal uppercase tracking-wide text-[#849aaf]">Date of assessment (date seen)</span>
                     <input
                       type="date"
                       className={INPUT_CLASS}
@@ -2873,8 +3220,8 @@ export default function AdhdReportPage() {
                       setPatientDetails((prev) => ({ ...prev, parent2Email }));
                     }}
                   />
-                  <div className="space-y-2 sm:col-span-2">
-                    <span className="block text-base text-muted-foreground">
+                  <div className="space-y-2 sm:col-span-2 lg:col-span-3">
+                    <span className="block text-xs font-normal uppercase tracking-wide text-[#849aaf]">
                       Attending parents / informants
                     </span>
                     <div className="flex flex-wrap gap-4">
@@ -2906,8 +3253,8 @@ export default function AdhdReportPage() {
                       </p>
                     ) : null}
                   </div>
-                  <div className="space-y-2 sm:col-span-2">
-                    <span className="block text-base text-muted-foreground">Assessment modality</span>
+                  <div className="space-y-2 sm:col-span-2 lg:col-span-3">
+                    <span className="block text-xs font-normal uppercase tracking-wide text-[#849aaf]">Assessment modality</span>
                     <div className="flex flex-wrap gap-4">
                       {(
                         [
@@ -2964,51 +3311,144 @@ export default function AdhdReportPage() {
                     }}
                   />
                 </div>
-              </CardContent>
-            </Card>
+                </CardContent>
+              </Card>
+            </section>
 
-            <Card>
-              <CardContent className="space-y-3 pt-6">
-                <TexlexSectionHeading>Raw clinical notes</TexlexSectionHeading>
-                <Textarea
-                  value={rawNotes}
-                  onChange={(e) => {
-                    touch();
-                    setRawNotes(e.target.value);
-                  }}
-                  rows={10}
-                  placeholder="Paste raw clinical notes for section generation and engine scraping."
-                />
-              </CardContent>
-            </Card>
+            <section id="raw-notes">
+              <TexlexSectionHeading className="mb-3">Raw clinical notes</TexlexSectionHeading>
+              <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
+                <CardContent className={TEXLEX_SECTION_CONTENT_CLASS}>
+                  <Textarea
+                    className={PROSE_FIELD_CLASS}
+                    value={rawNotes}
+                    onChange={(e) => {
+                      touch();
+                      setRawNotes(e.target.value);
+                    }}
+                    rows={5}
+                    placeholder="Paste raw clinical notes for section generation and engine scraping."
+                  />
+                </CardContent>
+              </Card>
+            </section>
 
-            <Card>
-              <CardContent className="space-y-3 pt-6">
-                <TexlexSectionHeading>Collateral documents</TexlexSectionHeading>
-                <CollateralDocumentsUpload
-                  collateralDocs={collateralDocs}
-                  setCollateralDocs={setCollateralDocs}
-                  touch={touch}
-                  inputClass={INPUT_CLASS}
-                  clinikoPatientId={cliniko?.patientId ?? null}
-                  practiceSource={cliniko?.source}
-                  engine="adhd"
-                />
-              </CardContent>
-            </Card>
+            <section id="presenting-concerns">
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <TexlexSectionHeading>{PRESENTING_SECTION.label}</TexlexSectionHeading>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={bulkRunning || sectionGenerating[PRESENTING_SECTION.id]}
+                  onClick={() => void generateSection(PRESENTING_SECTION.id, PRESENTING_SECTION.route)}
+                >
+                  {sectionGenerating[PRESENTING_SECTION.id] ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Generating
+                    </>
+                  ) : (
+                    "Generate"
+                  )}
+                </Button>
+              </div>
+              <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
+                <CardContent className={TEXLEX_SECTION_CONTENT_CLASS}>
+                  <ExpandingTextarea
+                    follow={sectionGenerating[PRESENTING_SECTION.id]}
+                    className={PROSE_FIELD_CLASS}
+                    value={sectionTexts[PRESENTING_SECTION.id] ?? ""}
+                    onChange={(e) => {
+                      touch();
+                      setSectionTexts((prev) => ({
+                        ...prev,
+                        [PRESENTING_SECTION.id]: e.target.value,
+                      }));
+                    }}
+                    placeholder={
+                      sectionGenerating[PRESENTING_SECTION.id]
+                        ? "Generating…"
+                        : "Generate this section, or type/edit clinical prose here."
+                    }
+                    rows={5}
+                  />
+                </CardContent>
+              </Card>
+            </section>
 
-            {NARRATIVE_SECTIONS.map((section) => (
-              <Card key={section.id} id={section.id}>
-                <CardContent className="space-y-3 pt-6">
+            <section id="background" className="space-y-3">
+              <TexlexSectionHeading className="mb-1">Background</TexlexSectionHeading>
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                {BACKGROUND_SECTIONS.map((section) => (
+                  <Card key={section.id} id={section.id} className={TEXLEX_SECTION_CONTAINER_CLASS}>
+                    <CardContent className={cn(TEXLEX_SECTION_CONTENT_CLASS, "space-y-2")}>
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-[15px] font-semibold text-[#c5d4e4]">
+                          {BACKGROUND_SUBLABELS[section.id]}
+                        </h3>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8"
+                          disabled={bulkRunning || sectionGenerating[section.id]}
+                          onClick={() => void generateSection(section.id, section.route)}
+                        >
+                          {sectionGenerating[section.id] ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            "Generate"
+                          )}
+                        </Button>
+                      </div>
+                      <ExpandingTextarea
+                        follow={sectionGenerating[section.id]}
+                        className="min-h-[88px] text-[14px] leading-relaxed"
+                        value={sectionTexts[section.id] ?? ""}
+                        onChange={(e) => {
+                          touch();
+                          setSectionTexts((prev) => ({
+                            ...prev,
+                            [section.id]: e.target.value,
+                          }));
+                        }}
+                        placeholder={sectionGenerating[section.id] ? "Generating…" : "Generate or edit…"}
+                        rows={4}
+                      />
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            </section>
+
+            <section id="collateral" className="space-y-3">
+              <TexlexSectionHeading className="mb-1">Collateral</TexlexSectionHeading>
+              <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
+                <CardContent className={cn(TEXLEX_SECTION_CONTENT_CLASS, "space-y-3")}>
+                  <CollateralDocumentsUpload
+                    collateralDocs={collateralDocs}
+                    setCollateralDocs={setCollateralDocs}
+                    touch={touch}
+                    inputClass={INPUT_CLASS}
+                    clinikoPatientId={cliniko?.patientId ?? null}
+                    practiceSource={cliniko?.source}
+                    engine="adhd"
+                  />
                   <div className="flex items-center justify-between gap-3">
-                    <TexlexSectionHeading>{section.label}</TexlexSectionHeading>
+                    <h3 className="text-[15px] font-semibold text-[#c5d4e4]">
+                      {COLLATERAL_SUMMARY_SECTION.label}
+                    </h3>
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={bulkRunning || sectionGenerating[section.id]}
-                      onClick={() => void generateSection(section.id, section.route)}
+                      disabled={bulkRunning || sectionGenerating[COLLATERAL_SUMMARY_SECTION.id]}
+                      onClick={() =>
+                        void generateSection(
+                          COLLATERAL_SUMMARY_SECTION.id,
+                          COLLATERAL_SUMMARY_SECTION.route
+                        )
+                      }
                     >
-                      {sectionGenerating[section.id] ? (
+                      {sectionGenerating[COLLATERAL_SUMMARY_SECTION.id] ? (
                         <>
                           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                           Generating
@@ -3018,203 +3458,245 @@ export default function AdhdReportPage() {
                       )}
                     </Button>
                   </div>
-                  {sectionGenerating[section.id] ? (
-                    <p className="text-base text-muted-foreground">Generating…</p>
-                  ) : (
-                    <Textarea
-                      className="min-h-[140px] text-base leading-relaxed"
-                      value={sectionTexts[section.id] ?? ""}
-                      onChange={(e) => {
-                        touch();
-                        setSectionTexts((prev) => ({
-                          ...prev,
-                          [section.id]: e.target.value,
-                        }));
-                      }}
-                      placeholder="Generate this section, or type/edit clinical prose here."
-                      rows={8}
-                    />
-                  )}
+                  <ExpandingTextarea
+                    follow={sectionGenerating[COLLATERAL_SUMMARY_SECTION.id]}
+                    className={PROSE_FIELD_CLASS}
+                    value={sectionTexts[COLLATERAL_SUMMARY_SECTION.id] ?? ""}
+                    onChange={(e) => {
+                      touch();
+                      setSectionTexts((prev) => ({
+                        ...prev,
+                        [COLLATERAL_SUMMARY_SECTION.id]: e.target.value,
+                      }));
+                    }}
+                    placeholder={
+                      sectionGenerating[COLLATERAL_SUMMARY_SECTION.id]
+                        ? "Generating…"
+                        : "Generate collateral summary, or type/edit here."
+                    }
+                    rows={4}
+                  />
                 </CardContent>
               </Card>
-            ))}
+            </section>
 
-            <Card>
-              <CardContent className="space-y-4 pt-6">
-                <TexlexSectionHeading>Criteria (clinician entry)</TexlexSectionHeading>
+            <section id="criteria">
+              <div className="mb-5 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+                <div>
+                  <p className="mb-1 text-[13px] font-semibold uppercase tracking-[0.14em] text-[#9fc3f2]">
+                    Diagnostic interview
+                  </p>
+                  <TexlexSectionHeading className="mb-0 [&_h2]:text-[36px] sm:[&_h2]:text-[42px]">
+                    Young DIVA-5
+                  </TexlexSectionHeading>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[16px] text-[#9eb2c6]">
+                  <span>
+                    IA{" "}
+                    <span className="font-semibold text-[#f4f8fc]">
+                      {pipeline.counts.inattentionMet}/{pipeline.counts.inattentionTotal}
+                    </span>
+                  </span>
+                  <span>
+                    HI{" "}
+                    <span className="font-semibold text-[#f4f8fc]">
+                      {pipeline.counts.hyperactivityMet}/{pipeline.counts.hyperactivityTotal}
+                    </span>
+                  </span>
+                  <span>
+                    Presentation{" "}
+                    <span className="font-semibold text-[#f4f8fc]">
+                      {pipeline.presentation.presentation ?? "Held open"}
+                    </span>
+                  </span>
+                </div>
+              </div>
+              <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
+                <CardContent className={cn(TEXLEX_SECTION_CONTENT_CLASS, "space-y-6")}>
+                  <div className="rounded-2xl border border-[#2c455f] bg-[#12263a]/70 p-4 sm:p-5">
+                    <p className="mb-3 text-[14px] font-semibold uppercase tracking-[0.1em] text-[#849aaf]">
+                      Interview outcome
+                    </p>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      {(["positive", "negative", "not-administered"] as DivaState[]).map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => {
+                            touch();
+                            setDivaState(opt);
+                          }}
+                          className={cn(
+                            "rounded-xl border px-4 py-3.5 text-[17px] font-semibold transition-colors",
+                            divaState === opt
+                              ? "border-[#9fc3f2] bg-[#16324c] text-[#eaf1f8]"
+                              : "border-[#2c455f] bg-[#0f1f30] text-[#b7c9db] hover:border-[#4a6a8a] hover:text-[#eaf1f8]"
+                          )}
+                        >
+                          {opt === "positive"
+                            ? "Positive"
+                            : opt === "negative"
+                              ? "Negative"
+                              : "Not administered"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-                <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-base">
-                  <div className="flex flex-wrap gap-x-4 gap-y-1">
-                    <span>
-                      Presentation:{" "}
-                      <span className="font-medium">
-                        {pipeline.presentation.presentation ?? "Held open"}
+                  <div className="space-y-8">
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <h4 className="text-[22px] font-semibold tracking-tight text-[#f4f8fc]">
+                          Inattention
+                        </h4>
+                        <span className="text-[15px] text-[#849aaf]">
+                          {pipeline.counts.inattentionMet} of {pipeline.counts.inattentionTotal} met
+                        </span>
+                      </div>
+                      <div className="space-y-3">
+                        {inattention.map((c) => (
+                          <CriterionRow
+                            key={c.code}
+                            code={c.code}
+                            domain={c.domain}
+                            label={c.criterion}
+                            state={criteriaStates[c.code] ?? "unset"}
+                            onChange={(state) => setCriterion(c.code, state)}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <h4 className="text-[22px] font-semibold tracking-tight text-[#f4f8fc]">
+                          Hyperactivity / impulsivity
+                        </h4>
+                        <span className="text-[15px] text-[#849aaf]">
+                          {pipeline.counts.hyperactivityMet} of {pipeline.counts.hyperactivityTotal}{" "}
+                          met
+                        </span>
+                      </div>
+                      <div className="space-y-3">
+                        {hyperactivity.map((c) => (
+                          <CriterionRow
+                            key={c.code}
+                            code={c.code}
+                            domain={c.domain}
+                            label={c.criterion}
+                            state={criteriaStates[c.code] ?? "unset"}
+                            onChange={(state) => setCriterion(c.code, state)}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <label className="block space-y-1 text-base">
+                      <span className="text-xs font-normal uppercase tracking-wide text-[#849aaf]">
+                        Severity stated
                       </span>
-                    </span>
-                    <span>
-                      IA {pipeline.counts.inattentionMet}/{pipeline.counts.inattentionTotal}
-                    </span>
-                    <span>
-                      HI {pipeline.counts.hyperactivityMet}/{pipeline.counts.hyperactivityTotal}
-                    </span>
-                    <span>Threshold {pipeline.presentation.threshold}</span>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-base font-medium">DIVA-5 gate</span>
-                  <div className="flex gap-1">
-                    {(["positive", "negative", "not-administered"] as DivaState[]).map((opt) => (
-                      <button
-                        key={opt}
-                        type="button"
-                        onClick={() => {
+                      <input
+                        className={INPUT_CLASS}
+                        value={severityStated}
+                        onChange={(e) => {
                           touch();
-                          setDivaState(opt);
+                          setSeverityStated(e.target.value);
                         }}
-                        className={cn(
-                          "rounded px-2 py-1 text-xs",
-                          divaState === opt
-                            ? "bg-teal-700 text-white"
-                            : "bg-muted/50 text-muted-foreground hover:bg-muted"
-                        )}
-                      >
-                        {opt === "positive"
-                          ? "Positive"
-                          : opt === "negative"
-                            ? "Negative"
-                            : "Not administered"}
-                      </button>
-                    ))}
+                        placeholder="e.g. moderate"
+                      />
+                    </label>
+                    <label className="flex items-center gap-2 text-[14px] text-[#c5d4e4]">
+                      <input
+                        type="checkbox"
+                        checked={asdActive}
+                        onChange={(e) => {
+                          touch();
+                          setAsdActive(e.target.checked);
+                        }}
+                      />
+                      ASD active (integrated formulation)
+                    </label>
+                    <label className="flex items-center gap-2 text-[14px] text-[#c5d4e4]">
+                      <input
+                        type="checkbox"
+                        checked={mentalHealthGreenLight}
+                        onChange={(e) => {
+                          touch();
+                          setMentalHealthGreenLight(e.target.checked);
+                        }}
+                      />
+                      Mental health green light
+                    </label>
+                    <label className="flex items-center gap-2 text-[14px] text-[#c5d4e4]">
+                      <input
+                        type="checkbox"
+                        checked={medicationWanted}
+                        onChange={(e) => {
+                          touch();
+                          setMedicationWanted(e.target.checked);
+                        }}
+                      />
+                      Medication wanted
+                    </label>
                   </div>
-                </div>
 
-                <div>
-                  <h4 className="mb-1 text-base font-semibold text-muted-foreground">
-                    Inattention (IA)
-                  </h4>
-                  {inattention.map((c) => (
-                    <CriterionRow
-                      key={c.code}
-                      code={c.code}
-                      label={c.criterion}
-                      state={criteriaStates[c.code] ?? "unset"}
-                      onChange={(state) => setCriterion(c.code, state)}
-                    />
-                  ))}
-                </div>
+                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                    <label className="block space-y-1 text-base">
+                      <span className="text-xs font-normal uppercase tracking-wide text-[#849aaf]">
+                        Clinician framing
+                      </span>
+                      <Textarea
+                        value={clinicianStatedFraming}
+                        onChange={(e) => {
+                          touch();
+                          setClinicianStatedFraming(e.target.value);
+                        }}
+                        rows={2}
+                      />
+                    </label>
+                    <label className="block space-y-1 text-base">
+                      <span className="text-xs font-normal uppercase tracking-wide text-[#849aaf]">
+                        Mental health framing
+                      </span>
+                      <Textarea
+                        value={mentalHealthFraming}
+                        onChange={(e) => {
+                          touch();
+                          setMentalHealthFraming(e.target.value);
+                        }}
+                        rows={2}
+                      />
+                    </label>
+                  </div>
 
-                <div>
-                  <h4 className="mb-1 text-base font-semibold text-muted-foreground">
-                    Hyperactivity / Impulsivity (HI)
-                  </h4>
-                  {hyperactivity.map((c) => (
-                    <CriterionRow
-                      key={c.code}
-                      code={c.code}
-                      label={c.criterion}
-                      state={criteriaStates[c.code] ?? "unset"}
-                      onChange={(state) => setCriterion(c.code, state)}
-                    />
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <label className="block space-y-1 text-base">
-                    <span className="text-muted-foreground">Severity stated</span>
+                    <span className="text-xs font-normal uppercase tracking-wide text-[#849aaf]">
+                      Recommendation shorthand
+                    </span>
                     <input
                       className={INPUT_CLASS}
-                      value={severityStated}
+                      value={recommendationShorthand}
                       onChange={(e) => {
                         touch();
-                        setSeverityStated(e.target.value);
+                        setRecommendationShorthand(e.target.value);
                       }}
-                      placeholder="e.g. moderate"
+                      placeholder="e.g. speech pathology, school support"
                     />
+                    <span className="block text-[13px] text-[#849aaf]">
+                      {parseRecommendationShorthand(recommendationShorthand).length
+                        ? `Will expand to exactly ${parseRecommendationShorthand(recommendationShorthand).length} item(s). No extras added.`
+                        : "Enter one item per comma or line. Expand produces that many recommendations only."}
+                    </span>
                   </label>
-                  <label className="flex items-center gap-2 text-base">
-                    <input
-                      type="checkbox"
-                      checked={asdActive}
-                      onChange={(e) => {
-                        touch();
-                        setAsdActive(e.target.checked);
-                      }}
-                    />
-                    ASD active (integrated formulation)
-                  </label>
-                  <label className="flex items-center gap-2 text-base">
-                    <input
-                      type="checkbox"
-                      checked={mentalHealthGreenLight}
-                      onChange={(e) => {
-                        touch();
-                        setMentalHealthGreenLight(e.target.checked);
-                      }}
-                    />
-                    Mental health green light
-                  </label>
-                  <label className="flex items-center gap-2 text-base">
-                    <input
-                      type="checkbox"
-                      checked={medicationWanted}
-                      onChange={(e) => {
-                        touch();
-                        setMedicationWanted(e.target.checked);
-                      }}
-                    />
-                    Medication wanted
-                  </label>
-                </div>
+                </CardContent>
+              </Card>
+            </section>
 
-                <label className="block space-y-1 text-base">
-                  <span className="text-muted-foreground">Clinician framing</span>
-                  <Textarea
-                    value={clinicianStatedFraming}
-                    onChange={(e) => {
-                      touch();
-                      setClinicianStatedFraming(e.target.value);
-                    }}
-                    rows={2}
-                  />
-                </label>
-
-                <label className="block space-y-1 text-base">
-                  <span className="text-muted-foreground">Mental health framing</span>
-                  <Textarea
-                    value={mentalHealthFraming}
-                    onChange={(e) => {
-                      touch();
-                      setMentalHealthFraming(e.target.value);
-                    }}
-                    rows={2}
-                  />
-                </label>
-
-                <label className="block space-y-1 text-base">
-                  <span className="text-muted-foreground">Recommendation shorthand</span>
-                  <input
-                    className={INPUT_CLASS}
-                    value={recommendationShorthand}
-                    onChange={(e) => {
-                      touch();
-                      setRecommendationShorthand(e.target.value);
-                    }}
-                    placeholder="e.g. speech pathology, school support"
-                  />
-                  <span className="block text-sm text-muted-foreground">
-                    {parseRecommendationShorthand(recommendationShorthand).length
-                      ? `Will expand to exactly ${parseRecommendationShorthand(recommendationShorthand).length} item(s). No extras added.`
-                      : "Enter one item per comma or line. Expand produces that many recommendations only."}
-                  </span>
-                </label>
-              </CardContent>
-            </Card>
-
-            <Card id="clinical-formulation">
-              <CardContent className="space-y-3 pt-6">
-                <div className="flex items-center justify-between gap-3">
-                  <TexlexSectionHeading>Clinical formulation</TexlexSectionHeading>
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+              <section id="clinical-formulation">
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  <TexlexSectionHeading>Formulation</TexlexSectionHeading>
                   <Button
                     size="sm"
                     disabled={bulkRunning || formulationGenerating}
@@ -3230,26 +3712,29 @@ export default function AdhdReportPage() {
                     )}
                   </Button>
                 </div>
-                {formulationGenerating ? (
-                  <p className="text-base text-muted-foreground">Generating…</p>
-                ) : (
-                  <Textarea
-                    className="min-h-[220px] text-base leading-relaxed"
-                    value={formulation}
-                    onChange={(e) => {
-                      touch();
-                      setFormulation(e.target.value);
-                    }}
-                    placeholder="Generate the formulation, or type/edit clinical prose here."
-                    rows={12}
-                  />
-                )}
-              </CardContent>
-            </Card>
+                <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
+                  <CardContent className={TEXLEX_SECTION_CONTENT_CLASS}>
+                    <ExpandingTextarea
+                      follow={formulationGenerating}
+                      className={PROSE_FIELD_CLASS}
+                      value={formulation}
+                      onChange={(e) => {
+                        touch();
+                        setFormulation(e.target.value);
+                      }}
+                      placeholder={
+                        formulationGenerating
+                          ? "Generating…"
+                          : "Generate the formulation, or type/edit clinical prose here."
+                      }
+                      rows={7}
+                    />
+                  </CardContent>
+                </Card>
+              </section>
 
-            <Card>
-              <CardContent className="space-y-3 pt-6">
-                <div className="flex items-center justify-between gap-3">
+              <section id="recommendations">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                   <TexlexSectionHeading>{RECOMMENDATIONS_SECTION.label}</TexlexSectionHeading>
                   <div className="flex shrink-0 gap-2">
                     <Button
@@ -3258,7 +3743,7 @@ export default function AdhdReportPage() {
                       disabled={bulkRunning || sectionGenerating.recommendations}
                       onClick={() => generateRecommendationsFromShorthand()}
                     >
-                      Expand shorthand
+                      Expand
                     </Button>
                     <Button
                       size="sm"
@@ -3276,151 +3761,53 @@ export default function AdhdReportPage() {
                     </Button>
                   </div>
                 </div>
-                <p className="text-sm text-muted-foreground">
-                  Generate reshapes the raw notes into Texlex clinical-grade recommendations
-                  (ASD-style drafting, ADHD pathway). Expand shorthand still uses only the
-                  clinician shorthand above.
-                </p>
-                {sectionGenerating.recommendations ? (
-                  <p className="text-base text-muted-foreground">Generating…</p>
-                ) : (
-                  <Textarea
-                    className="min-h-[160px] text-base leading-relaxed"
-                    value={sectionTexts.recommendations ?? ""}
-                    onChange={(e) => {
-                      touch();
-                      setSectionTexts((prev) => ({
-                        ...prev,
-                        recommendations: e.target.value,
-                      }));
-                    }}
-                    placeholder="Generate from raw notes, expand shorthand, or type/edit recommendation prose here."
-                    rows={8}
-                  />
-                )}
-              </CardContent>
-            </Card>
+                <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
+                  <CardContent className={cn(TEXLEX_SECTION_CONTENT_CLASS, "space-y-2")}>
+                    <ExpandingTextarea
+                      follow={sectionGenerating.recommendations}
+                      className={PROSE_FIELD_CLASS}
+                      value={sectionTexts.recommendations ?? ""}
+                      onChange={(e) => {
+                        touch();
+                        setSectionTexts((prev) => ({
+                          ...prev,
+                          recommendations: e.target.value,
+                        }));
+                      }}
+                      placeholder={
+                        sectionGenerating.recommendations
+                          ? "Generating…"
+                          : "Generate from raw notes, expand shorthand, or edit here."
+                      }
+                      rows={7}
+                    />
+                  </CardContent>
+                </Card>
+              </section>
+            </div>
 
-            <TexlexFinalizeReviewPanel
-              runs={finalizeReviewRuns}
-              reviewing={finalizeReviewing}
-              error={finalizeReviewError}
-              onRunReview={() => void runFinalizeReview()}
-              onAccept={(id) => updateLatestFindingStatus(id, "accepted")}
-              onReject={(id) => updateLatestFindingStatus(id, "rejected")}
-              onApply={applyFinalizeFinding}
-              finalPdfUnlocked={finalPdfUnlocked}
-            />
+            <section id="finalize-review">
+              <TexlexFinalizeReviewPanel
+                runs={finalizeReviewRuns}
+                reviewing={finalizeReviewing}
+                error={finalizeReviewError}
+                onRunReview={() => void runFinalizeReview()}
+                onAccept={(id) => updateLatestFindingStatus(id, "accepted")}
+                onReject={(id) => updateLatestFindingStatus(id, "rejected")}
+                onApply={applyFinalizeFinding}
+                onLocate={(finding) => {
+                  const el = document.getElementById(finding.sectionId);
+                  if (!el) return false;
+                  el.scrollIntoView({ behavior: "smooth", block: "center" });
+                  return true;
+                }}
+                finalPdfUnlocked={finalPdfUnlocked}
+              />
+            </section>
 
             <div id="texlex-send" className="sr-only" aria-hidden />
           </div>
-
-          <aside className="space-y-4 lg:sticky lg:top-20 lg:self-start">
-            <Card>
-              <CardContent className="space-y-3 pt-6">
-                <h3 className="text-[15px] font-extrabold tracking-tight text-[#075E63]">
-                  Assist
-                </h3>
-
-                <div className="space-y-1 text-sm">
-                  <div className="flex justify-between gap-2">
-                    <span>Inattention</span>
-                    <span
-                      className={cn(
-                        "font-medium",
-                        pipeline.presentation.iaPositive
-                          ? "text-emerald-700"
-                          : "text-muted-foreground"
-                      )}
-                    >
-                      {pipeline.counts.inattentionMet}/{pipeline.counts.inattentionTotal} · threshold{" "}
-                      {pipeline.presentation.threshold}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span>Hyperactivity / Impulsivity</span>
-                    <span
-                      className={cn(
-                        "font-medium",
-                        pipeline.presentation.hiPositive
-                          ? "text-emerald-700"
-                          : "text-muted-foreground"
-                      )}
-                    >
-                      {pipeline.counts.hyperactivityMet}/{pipeline.counts.hyperactivityTotal} · threshold{" "}
-                      {pipeline.presentation.threshold}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2 border-t border-border/50 pt-1">
-                    <span>Presentation</span>
-                    <span className="font-medium">
-                      {pipeline.presentation.presentation ?? "Held open"}
-                    </span>
-                  </div>
-                </div>
-
-                <div>
-                  <h4 className="mb-1 text-xs font-semibold uppercase text-muted-foreground">
-                    Differential channels
-                  </h4>
-                  {pipeline.channels.filter((c) => c.state !== "not-indicated").length === 0 ? (
-                    <p className="text-xs text-muted-foreground">None indicated in notes.</p>
-                  ) : (
-                    pipeline.channels
-                      .filter((c) => c.state !== "not-indicated")
-                      .map((c) => (
-                        <div
-                          key={c.channel}
-                          className="flex items-center justify-between gap-2 py-0.5 text-xs"
-                        >
-                          <span>{c.channel}</span>
-                          <Badge
-                            variant={
-                              c.state === "present-investigate" ? "destructive" : "secondary"
-                            }
-                          >
-                            {c.state === "present-investigate" ? "Investigate" : "Assessed"}
-                          </Badge>
-                        </div>
-                      ))
-                  )}
-                </div>
-
-                <div>
-                  <h4 className="mb-1 text-xs font-semibold uppercase text-muted-foreground">
-                    ASD differential
-                  </h4>
-                  <Badge
-                    variant={pipeline.asdDifferential.flagged ? "destructive" : "secondary"}
-                  >
-                    {pipeline.asdDifferential.flagged
-                      ? "Flagged"
-                      : "Below threshold"}
-                  </Badge>
-                </div>
-
-                <div>
-                  <h4 className="mb-1 text-xs font-semibold uppercase text-muted-foreground">
-                    Mental health screen
-                  </h4>
-                  <div className="space-y-1 text-xs">
-                    {pipeline.mentalHealth.risk.present ? (
-                      <Badge variant="destructive">Risk surfaced</Badge>
-                    ) : (
-                      <span className="text-muted-foreground">No risk flags</span>
-                    )}
-                    {pipeline.mentalHealth.depression.surfaced ? (
-                      <div>Depression cluster surfaced</div>
-                    ) : null}
-                    {pipeline.mentalHealth.anxiety.surfaced ? (
-                      <div>Anxiety cluster surfaced</div>
-                    ) : null}
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </aside>
-        </div>
+        </main>
       </div>
 
       <NewReportConfirmModal
@@ -3455,6 +3842,57 @@ export default function AdhdReportPage() {
         reportAttachLabel="Attach final ADHD report PDF"
         onScrollToFinalize={scrollToFinalizeReview}
         clientLabel={patientDetails.clientName}
+        practiceLabel={practiceLabel(cliniko?.source)}
+        practiceLinked={Boolean(cliniko?.patientId)}
+        referringSpecialist={{
+          name: patientDetails.referringPractitioner,
+          role: patientDetails.referringPractitionerType,
+          email: patientDetails.referringPractitionerEmail,
+        }}
+        savedSpecialist={referralContact}
+        savedCorrespondence={correspondence}
+        onRememberSend={(record) => {
+          touch();
+          setPatientDetails((current) => ({
+            ...current,
+            parentEmail: record.parentEmails[0] ?? "",
+            parent2Email: record.parentEmails.slice(1).join(", "),
+            referringPractitionerEmail: record.referrerEmail,
+            ...(record.specialist?.id === "__referrer"
+              ? {
+                  referringPractitioner: record.specialist.name,
+                  referringPractitionerType: record.specialist.role,
+                  referringPractitionerEmail: record.specialist.email || record.referrerEmail,
+                }
+              : {}),
+          }));
+          setReferralContact(record.specialist);
+          setCorrespondence(record.correspondence);
+        }}
+        onSaveReportToPractice={async (pdf) => {
+          const patientId = cliniko?.patientId;
+          const label = practiceLabel(cliniko?.source);
+          if (!patientId) {
+            return { ok: false, message: `No ${label} patient is linked, so the file was not saved there.` };
+          }
+          const uploadRes = await fetch(`${practiceApiBase(cliniko?.source)}/files`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              patientId,
+              filename: pdf.filename,
+              content: pdf.contentBase64,
+              contentType: "application/pdf",
+              encoding: "base64",
+              description: "Texlex report sent to parents",
+            }),
+          });
+          const body = (await uploadRes.json().catch(() => ({}))) as { success?: boolean; error?: string };
+          if (!uploadRes.ok || body.success === false) {
+            return { ok: false, message: body.error || `The email went out. ${label} did not take the file.` };
+          }
+          return { ok: true, message: `Saved to ${label}.` };
+        }}
       />
     </div>
   );

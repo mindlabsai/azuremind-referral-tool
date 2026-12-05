@@ -22,6 +22,16 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { mergeCriterionSuggestedRating } from "@/lib/texlex-criterion-rating";
 import {
+  formatOmittedCollateralNotice,
+  limitCollateralPdfDocuments,
+  type OmittedCollateralDocument,
+} from "@/lib/collateral/collateral-docs-client";
+import {
+  extractClientDemographicsFromNotes,
+  fillEmptyClientFields,
+  fillEmptyClientFieldsFromNotes,
+} from "@/lib/client-demographics-from-notes";
+import {
   capSuggestedRatingForDiagnosticConclusion,
   resolveTexlexDiagnosticConclusion,
   type TexlexDiagnosticConclusion,
@@ -58,6 +68,10 @@ import { ClinikoIntakeCard } from "./components/ClinikoIntakeCard";
 import { ClinikoCollateralImport } from "./components/ClinikoCollateralImport";
 import { TexlexScribe } from "./components/TexlexScribe";
 import { TexlexSectionHeading } from "./components/TexlexSectionHeading";
+import {
+  clearTexlexSectionOpenState,
+  TexlexCollapsibleSection,
+} from "./components/TexlexCollapsibleSection";
 import { TexlexSectionRawNotesField } from "./components/TexlexSectionRawNotesField";
 import { TexlexModelPill } from "./components/TexlexModelPill";
 import { TexlexReportSidebarNav } from "./components/TexlexReportSidebarNav";
@@ -72,9 +86,10 @@ import { TexlexReportImport } from "./components/TexlexReportImport";
 import { TexlexAuditorCaseListPanel } from "./components/TexlexAuditorCaseListPanel";
 import { TexlexFinalizeReviewPanel } from "./components/TexlexFinalizeReviewPanel";
 import { TexlexSendDrawer } from "./components/TexlexSendDrawer";
+import { parseCorrespondence, type CorrespondenceRecord } from "./components/TexlexSendPanel";
 import { buildAsdAuditChecklist } from "@/lib/texlex-finalize-review/audit-checklist";
-import type { LetterKind, LetterMergeFields } from "@/lib/texlex-comms/letters";
-import { parseRecipientList } from "@/lib/texlex-comms/letters";
+import type { LetterKind, LetterMergeFields, ReferralDoctor } from "@/lib/texlex-comms/letters";
+import { parseRecipientList, parseReferralContact } from "@/lib/texlex-comms/letters";
 import { buildAsdReviewSections } from "@/lib/texlex-finalize-review/assemble-corpus";
 import { placeReviewAlternative } from "@/lib/texlex-finalize-review/apply-minimal";
 import {
@@ -136,9 +151,11 @@ import {
   FUNCTIONAL_IMPACT_RENDER_FALLBACK,
   isInsufficientEvidenceNarrative,
   isTexlexSubsectionEmpty,
-  downloadBlob,
+  deliverPdfBlob,
+  openPdfViewerSlot,
   resolveFunctionalImpactDisplay,
   safeFilenamePart,
+  safePdfFilename,
 } from "./pdf/utils";
 import {
   collateralDocNeedsPdfBytes,
@@ -583,8 +600,9 @@ function buildCollateralPdfPayload(docs: CollateralDoc[]): {
   }>;
   unsupportedCollateralDocuments: Array<{ id: string; filename: string; mimeType: string }>;
   pendingCollateralDocuments: Array<{ id: string; filename: string }>;
+  omittedCollateralDocuments: OmittedCollateralDocument[];
 } {
-  const collateralPdfDocuments: Array<{
+  const ready: Array<{
     id: string;
     filename: string;
     category: string;
@@ -597,14 +615,12 @@ function buildCollateralPdfPayload(docs: CollateralDoc[]): {
   for (const doc of docs) {
     if (isCollateralPdfDoc(doc)) {
       if (doc.extractionStatus === "ready" && doc.pdfBase64) {
-        collateralPdfDocuments.push({
+        ready.push({
           id: doc.id,
           filename: doc.filename,
           category: doc.category,
           data: doc.pdfBase64,
         });
-      } else if (doc.extractionStatus === "failed") {
-        pendingCollateralDocuments.push({ id: doc.id, filename: doc.filename });
       } else {
         pendingCollateralDocuments.push({ id: doc.id, filename: doc.filename });
       }
@@ -617,10 +633,13 @@ function buildCollateralPdfPayload(docs: CollateralDoc[]): {
     }
   }
 
+  const { included, omitted } = limitCollateralPdfDocuments(ready);
+
   return {
-    collateralPdfDocuments,
+    collateralPdfDocuments: included,
     unsupportedCollateralDocuments,
     pendingCollateralDocuments,
+    omittedCollateralDocuments: omitted,
   };
 }
 
@@ -824,6 +843,24 @@ async function streamTexlexWithCriticSse(
         }
         if (typeof parsed.content === "string") {
           finalContent = parsed.content;
+          onComplete(
+            {
+              criticApplied: Boolean(parsed.criticApplied),
+              fallbackToDraft: Boolean(parsed.fallbackToDraft),
+              criticDisabled: Boolean(parsed.criticDisabled),
+              model: typeof parsed.model === "string" ? parsed.model : "claude-sonnet-4-6",
+              truncationWarning:
+                typeof parsed.truncationWarning === "string"
+                  ? parsed.truncationWarning
+                  : typeof parsed.truncation_warning === "string"
+                    ? parsed.truncation_warning
+                    : null,
+              documentProcessing: Array.isArray(parsed.documentProcessing)
+                ? parsed.documentProcessing
+                : undefined,
+            },
+            polishReportProse(finalContent)
+          );
           meta = {
             criticApplied: Boolean(parsed.criticApplied),
             fallbackToDraft: Boolean(parsed.fallbackToDraft),
@@ -1633,6 +1670,10 @@ export type TexlexReportDraftV1 = {
   finalizeReviewRuns?: ReviewRun[];
   /** True after Final PDF downloaded (+ Cliniko attempt). Unlocks Send via Texlex. */
   finalPackageReady?: boolean;
+  /** Specialist copied when the report was sent. */
+  referralContact?: ReferralDoctor | null;
+  /** Who each letter is addressed to, and the five copy addresses. */
+  correspondence?: CorrespondenceRecord | null;
 };
 
 const A_CRITERION_CODES = ["A1", "A2", "A3"] as const satisfies readonly CriterionCode[];
@@ -1713,6 +1754,8 @@ function buildComparableDraftFromStorage(data: Partial<TexlexReportDraftV1>): Om
       ? (data.finalizeReviewRuns as ReviewRun[]).slice(-20)
       : [],
     finalPackageReady: data.finalPackageReady === true,
+    referralContact: parseReferralContact(data.referralContact),
+    correspondence: parseCorrespondence(data.correspondence),
   };
 }
 
@@ -1734,6 +1777,8 @@ function defaultDraft(): Omit<TexlexReportDraftV1, "lastSaved"> {
     severityAudit: null,
     finalizeReviewRuns: [],
     finalPackageReady: false,
+    referralContact: null,
+    correspondence: null,
   };
 }
 
@@ -1778,16 +1823,24 @@ function SectionCharWordCount({ text }: { text: string }) {
   );
 }
 
-/** Max height cap (~60rem); overflow scroll only beyond cap. */
-const REPORT_AUTOSIZE_MAX_PX = 60 * 16;
-
-function autoResizeReportTextarea(el: HTMLTextAreaElement | null) {
-  if (!el) return;
-  el.style.height = "auto";
-  const sh = el.scrollHeight;
-  const capped = Math.min(sh, REPORT_AUTOSIZE_MAX_PX);
-  el.style.height = `${capped}px`;
-  el.style.overflowY = sh > REPORT_AUTOSIZE_MAX_PX ? "auto" : "hidden";
+function autoResizeReportTextarea(el: HTMLTextAreaElement | null, follow = false) {
+  if (!el || el.getClientRects().length === 0) return;
+  el.style.overflowY = "hidden";
+  const previous = el.style.height;
+  el.style.height = "0px";
+  const measured = el.scrollHeight;
+  if (measured < 1) {
+    el.style.height = previous;
+    return;
+  }
+  const next = `${measured}px`;
+  el.style.height = previous === next ? previous : next;
+  if (!follow) return;
+  const bottom = el.getBoundingClientRect().bottom;
+  const limit = window.innerHeight - 24;
+  if (bottom > limit + 8) {
+    window.scrollTo({ top: window.scrollY + (bottom - limit), behavior: "auto" });
+  }
 }
 
 function ReportTextarea({
@@ -1795,15 +1848,24 @@ function ReportTextarea({
   onChange,
   rows,
   className,
+  follow = false,
   ...rest
 }: Omit<ComponentProps<typeof Textarea>, "value" | "onChange"> & {
   value: string;
   onChange: (e: ChangeEvent<HTMLTextAreaElement>) => void;
+  /** Keep the latest line in view while this box is the one being generated. */
+  follow?: boolean;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
-    autoResizeReportTextarea(ref.current);
-  }, [value]);
+    const el = ref.current;
+    if (!el) return;
+    const run = () => autoResizeReportTextarea(el, follow);
+    run();
+    const observer = new ResizeObserver(() => run());
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [value, follow]);
 
   return (
     <Textarea
@@ -1812,9 +1874,9 @@ function ReportTextarea({
       value={value}
       onChange={(e) => {
         onChange(e);
-        requestAnimationFrame(() => autoResizeReportTextarea(e.currentTarget));
+        requestAnimationFrame(() => autoResizeReportTextarea(e.currentTarget, follow));
       }}
-      className={cn("resize-none text-[15px] leading-[1.55] [field-sizing:content]", className)}
+      className={cn("resize-none overflow-hidden text-[15px] leading-[1.55] [field-sizing:fixed]", className)}
       {...rest}
     />
   );
@@ -1951,6 +2013,7 @@ function CriterionCard({
   touch,
   setCriteria,
   criterionGenerate,
+  follow = false,
 }: {
   code: CriterionCode;
   criterion: (typeof TEXLEX_CRITERIA)[CriterionCode];
@@ -1958,6 +2021,7 @@ function CriterionCard({
   inputClass: string;
   touch: () => void;
   setCriteria: Dispatch<SetStateAction<Record<CriterionCode, CriterionState>>>;
+  follow?: boolean;
   criterionGenerate?: {
     onGenerate: () => void;
     onRegenerate: () => void;
@@ -2022,6 +2086,7 @@ function CriterionCard({
           Indicators / evidence notes
           <ReportTextarea
             rows={6}
+            follow={follow}
             value={c.indicators}
             onChange={(e) => {
               touch();
@@ -2079,6 +2144,8 @@ export default function TexlexReportPage() {
   const [finalizeReviewing, setFinalizeReviewing] = useState(false);
   const [finalizeReviewError, setFinalizeReviewError] = useState<string | null>(null);
   const [finalPackageReady, setFinalPackageReady] = useState(false);
+  const [referralContact, setReferralContact] = useState<ReferralDoctor | null>(null);
+  const [correspondence, setCorrespondence] = useState<CorrespondenceRecord | null>(null);
   const [sendDrawerOpen, setSendDrawerOpen] = useState(false);
   const [todayOpen, setTodayOpen] = useState(true);
   const [editLimitations, setEditLimitations] = useState(false);
@@ -2095,6 +2162,7 @@ export default function TexlexReportPage() {
   const pdfDownloading = pdfBusyMode !== null;
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
+  const [pdfPreviewFilename, setPdfPreviewFilename] = useState("Texlex-ASD-Report.pdf");
   const [pdfPreviewError, setPdfPreviewError] = useState<string | null>(null);
   const [clinikoSyncInProgress, setClinikoSyncInProgress] = useState(false);
   const [newReportModalOpen, setNewReportModalOpen] = useState(false);
@@ -2229,6 +2297,8 @@ export default function TexlexReportPage() {
     if (typeof data.finalPackageReady === "boolean") {
       setFinalPackageReady(data.finalPackageReady);
     }
+    setReferralContact(parseReferralContact(data.referralContact));
+    setCorrespondence(parseCorrespondence(data.correspondence));
     if (typeof data.lastSaved === "string") setLastSavedAt(data.lastSaved);
   }, []);
 
@@ -2264,6 +2334,27 @@ export default function TexlexReportPage() {
     [criterionEngineEvidenceAtLeast1, diagnosticConclusion]
   );
 
+  const clientDetailsForGeneration = useCallback(
+    (notesSent?: string) => {
+      const { next, filled } = fillEmptyClientFieldsFromNotes(patientDetails, [
+        rawNotes,
+        notesSent && notesSent !== rawNotes ? notesSent : "",
+      ]);
+      if (filled.length) {
+        setLastEditAt(Date.now());
+        setPatientDetails(next);
+        setClinikoToast(`Filled from the raw notes: ${filled.join(", ")}.`);
+        if (clinikoToastTimerRef.current) clearTimeout(clinikoToastTimerRef.current);
+        clinikoToastTimerRef.current = globalThis.setTimeout(() => {
+          setClinikoToast(null);
+          clinikoToastTimerRef.current = null;
+        }, 5000);
+      }
+      return next;
+    },
+    [patientDetails, rawNotes]
+  );
+
   const startCriterionGeneration = useCallback(
     async (code: CriterionCode): Promise<string | null> => {
       const sectionId = criterionSectionId(code);
@@ -2291,9 +2382,10 @@ export default function TexlexReportPage() {
 
       const markersText = buildCriterionMarkersPayload(pipeline.markers, code);
       const effectiveConclusion = resolveTexlexDiagnosticConclusion(diagnosticConclusion);
+      const details = clientDetailsForGeneration(effectiveRaw);
       const body = buildCriterionApiBody(
         code,
-        patientDetails,
+        details,
         effectiveRaw,
         markersText,
         criteria,
@@ -2385,8 +2477,8 @@ export default function TexlexReportPage() {
       background,
       criteria,
       diagnosticConclusion,
+      clientDetailsForGeneration,
       functionalImpactSummary,
-      patientDetails,
       pipeline.markers,
       rawNotes,
       setSectionVoiceCriticBadge,
@@ -2437,14 +2529,21 @@ export default function TexlexReportPage() {
       return n;
     });
     setPresentingConcerns("");
+    const details = clientDetailsForGeneration(effectiveRaw);
     try {
       const generated = await streamTexlexSse(
         "/api/generate/presenting-concerns",
         {
-          clientName: patientDetails.clientName,
-          pronouns: patientDetails.pronouns,
-          chronologicalAge: computeChronologicalAge(patientDetails.dob),
-          yearLevel: patientDetails.yearLevel,
+          clientName: details.clientName,
+          pronouns: details.pronouns,
+          chronologicalAge: computeChronologicalAge(details.dob),
+          yearLevel: details.yearLevel,
+          school: details.school,
+          parent1: details.parent1,
+          parent2: details.parent2,
+          parent1Relationship: details.parent1Relationship,
+          parent2Relationship: details.parent2Relationship,
+          dob: details.dob,
           rawNotes: effectiveRaw,
         },
         (delta) => setPresentingConcerns((prev) => prev + delta),
@@ -2470,7 +2569,7 @@ export default function TexlexReportPage() {
         streamAbortRef.current = null;
       }
     }
-  }, [patientDetails, presentingConcernsRaw, rawNotes]);
+  }, [clientDetailsForGeneration, presentingConcernsRaw, rawNotes]);
 
   const handleGeneratePresentingConcerns = useCallback(() => {
     const sectionId = "presenting-concerns";
@@ -2522,14 +2621,21 @@ export default function TexlexReportPage() {
         return n;
       });
       setBackground((b) => ({ ...b, [key]: "" }));
+      const details = clientDetailsForGeneration(effectiveRaw);
       try {
         const generated = await streamTexlexSse(
           `/api/generate/${sectionId}`,
           {
-            clientName: patientDetails.clientName,
-            pronouns: patientDetails.pronouns,
-            chronologicalAge: computeChronologicalAge(patientDetails.dob),
-            yearLevel: patientDetails.yearLevel,
+            clientName: details.clientName,
+            pronouns: details.pronouns,
+            chronologicalAge: computeChronologicalAge(details.dob),
+            yearLevel: details.yearLevel,
+            school: details.school,
+            parent1: details.parent1,
+            parent2: details.parent2,
+            parent1Relationship: details.parent1Relationship,
+            parent2Relationship: details.parent2Relationship,
+            dob: details.dob,
             rawNotes: effectiveRaw,
           },
           (delta) => setBackground((b) => ({ ...b, [key]: b[key] + delta })),
@@ -2556,7 +2662,7 @@ export default function TexlexReportPage() {
         }
       }
     },
-    [background, patientDetails, rawNotes]
+    [background, clientDetailsForGeneration, rawNotes]
   );
 
   const handleGenerateBackground = useCallback(
@@ -2583,6 +2689,16 @@ export default function TexlexReportPage() {
   const runCollateralSummaryStream = useCallback(async (): Promise<string | null> => {
     const sectionId = "collateral-summary";
     const patientId = cliniko?.patientId?.trim() || null;
+    streamAbortRef.current?.abort();
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+    const session = ++genSessionRef.current;
+    setGeneratingSectionId(sectionId);
+    setSectionGenErrors((p) => {
+      const n = { ...p };
+      delete n[sectionId];
+      return n;
+    });
 
     // Draft save strips pdfBase64. Re-pull Cliniko PDFs before generate when stubs remain.
     let docsForGenerate = collateralDocs;
@@ -2600,12 +2716,20 @@ export default function TexlexReportPage() {
       } catch (err) {
         console.warn("[Texlex] Could not rehydrate Cliniko collateral PDFs before generate:", err);
       }
+      if (controller.signal.aborted || genSessionRef.current !== session) {
+        if (genSessionRef.current === session) setGeneratingSectionId(null);
+        return null;
+      }
     }
 
-    const collateralContent = docsForGenerate.length
-      ? buildCollateralManifestForApi(docsForGenerate)
-      : "";
     const pdfPayload = buildCollateralPdfPayload(docsForGenerate);
+    const omittedNote = formatOmittedCollateralNotice(pdfPayload.omittedCollateralDocuments);
+    const collateralContent = [
+      docsForGenerate.length ? buildCollateralManifestForApi(docsForGenerate) : "",
+      omittedNote,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
     const hasReadyPdfs = pdfPayload.collateralPdfDocuments.length > 0;
     const masterInput = rawNotes.trim();
     if (
@@ -2613,6 +2737,7 @@ export default function TexlexReportPage() {
       !hasReadyPdfs &&
       masterInput.length < GENERATION_MIN_NOTES_CHARS
     ) {
+      setGeneratingSectionId(null);
       setSectionGenErrors((p) => ({
         ...p,
         [sectionId]: GENERATION_MIN_NOTES_ERROR,
@@ -2628,6 +2753,7 @@ export default function TexlexReportPage() {
             ? collateralContent.trim() || "Collateral PDF documents attached for AI review."
             : "";
     if (contextNotes.length < GENERATION_MIN_NOTES_CHARS && !hasReadyPdfs) {
+      setGeneratingSectionId(null);
       setSectionGenErrors((p) => ({
         ...p,
         [sectionId]:
@@ -2637,14 +2763,11 @@ export default function TexlexReportPage() {
       }));
       return null;
     }
-    streamAbortRef.current?.abort();
-    const controller = new AbortController();
-    streamAbortRef.current = controller;
-    const session = ++genSessionRef.current;
     setGeneratingSectionId(sectionId);
     setSectionGenErrors((p) => {
       const n = { ...p };
       delete n[sectionId];
+      if (omittedNote) n[sectionId] = omittedNote;
       return n;
     });
     setCollateralSummary("");
@@ -2654,19 +2777,26 @@ export default function TexlexReportPage() {
       return next;
     });
     const effectiveConclusion = resolveTexlexDiagnosticConclusion(diagnosticConclusion);
-    const chronologicalAge = computeChronologicalAge(patientDetails.dob);
+    const details = clientDetailsForGeneration(masterInput);
+    const chronologicalAge = computeChronologicalAge(details.dob);
     try {
       const generated = await streamTexlexWithCriticSse(
         "/api/generate/collateral-summary",
         {
-          clientName: patientDetails.clientName,
-          pronouns: patientDetails.pronouns,
+          clientName: details.clientName,
+          pronouns: details.pronouns,
           chronologicalAge,
-          yearLevel: patientDetails.yearLevel,
+          yearLevel: details.yearLevel,
+          school: details.school,
+          parent1: details.parent1,
+          parent2: details.parent2,
+          parent1Relationship: details.parent1Relationship,
+          parent2Relationship: details.parent2Relationship,
+          dob: details.dob,
           rawNotes: contextNotes,
           collateralContent,
           ...pdfPayload,
-          ...buildVoiceCriticPayloadExtras(patientDetails, criteria, effectiveConclusion),
+          ...buildVoiceCriticPayloadExtras(details, criteria, effectiveConclusion),
         },
         (delta) => setCollateralSummary((prev) => prev + delta),
         (meta, finalContent) => {
@@ -2715,9 +2845,9 @@ export default function TexlexReportPage() {
   }, [
     cliniko?.patientId,
     collateralDocs,
+    clientDetailsForGeneration,
     criteria,
     diagnosticConclusion,
-    patientDetails,
     rawNotes,
     setSectionVoiceCriticBadge,
   ]);
@@ -2775,21 +2905,22 @@ export default function TexlexReportPage() {
       const criteriaState = buildCriteriaStateBlock(source.criteria);
       const backgroundText = buildBackgroundTextBlock(source.background);
       const effectiveConclusion = resolveTexlexDiagnosticConclusion(source.diagnosticConclusion);
-      const chronologicalAge = computeChronologicalAge(patientDetails.dob);
+      const details = clientDetailsForGeneration(masterInput);
+      const chronologicalAge = computeChronologicalAge(details.dob);
       const payload = {
-        clientName: patientDetails.clientName,
-        clientFirstName: clientFirstName(patientDetails.clientName),
-        pronouns: patientDetails.pronouns,
+        clientName: details.clientName,
+        clientFirstName: clientFirstName(details.clientName),
+        pronouns: details.pronouns,
         chronologicalAge,
-        yearLevel: patientDetails.yearLevel,
-        school: patientDetails.school,
+        yearLevel: details.yearLevel,
+        school: details.school,
         rawNotes: masterInput,
         presentingConcerns: source.presentingConcerns.trim(),
         backgroundText,
         criteriaState,
         collateralSummary: source.collateralSummary.trim(),
         clinicalFormulation: source.clinicalFormulation.trim(),
-        ...buildVoiceCriticPayloadExtras(patientDetails, source.criteria, effectiveConclusion),
+        ...buildVoiceCriticPayloadExtras(details, source.criteria, effectiveConclusion),
       };
       const payloadPreview = JSON.stringify(payload);
       console.log(
@@ -2847,10 +2978,10 @@ export default function TexlexReportPage() {
     [
       background,
       clinicalFormulation,
+      clientDetailsForGeneration,
       collateralSummary,
       criteria,
       diagnosticConclusion,
-      patientDetails,
       presentingConcerns,
       rawNotes,
       setSectionVoiceCriticBadge,
@@ -2940,9 +3071,10 @@ export default function TexlexReportPage() {
       setSeverityAudit(audit);
     }
 
+    const details = clientDetailsForGeneration(masterInput);
     const lockedOpening = buildLockedFormulationOpening({
       conclusion: effectiveConclusion,
-      clientName: patientDetails.clientName,
+      clientName: details.clientName,
       criteria: criteriaLock,
       levelA: resolvedLevelA,
       levelB: resolvedLevelB,
@@ -2966,18 +3098,18 @@ export default function TexlexReportPage() {
     });
     setFormulationTruncationWarning(null);
     const criteriaState = buildCriteriaStateBlock(source.criteria);
-    const chronologicalAge = computeChronologicalAge(patientDetails.dob);
+    const chronologicalAge = computeChronologicalAge(details.dob);
     try {
       const generated = await streamTexlexWithCriticSse(
         "/api/generate/formulation",
         {
-          clientName: patientDetails.clientName,
-          pronouns: patientDetails.pronouns,
+          clientName: details.clientName,
+          pronouns: details.pronouns,
           chronologicalAge,
-          yearLevel: patientDetails.yearLevel,
+          yearLevel: details.yearLevel,
           referringPractitioner: patientDetails.referringPractitioner,
           referringPractitionerType: patientDetails.referringPractitionerType,
-          school: patientDetails.school,
+          school: details.school,
           rawNotes: masterInput,
           criteriaState,
           collateralSummary: source.collateralSummary.trim(),
@@ -2990,7 +3122,7 @@ export default function TexlexReportPage() {
           levelA: resolvedLevelA,
           levelB: resolvedLevelB,
           determinable: resolvedDeterminable,
-          patientDetails: buildFormulationPatientDetailsForCritic(patientDetails, chronologicalAge),
+          patientDetails: buildFormulationPatientDetailsForCritic(details, chronologicalAge),
           ratingsAssigned: buildRatingsAssignedSnapshot(source.criteria),
         },
         (delta) => setClinicalFormulation((prev) => prev + delta),
@@ -3028,6 +3160,7 @@ export default function TexlexReportPage() {
       collateralSummary,
       criteria,
       diagnosticConclusion,
+      clientDetailsForGeneration,
       functionalImpactSummary,
       patientDetails,
       pipeline.levelOfSupport,
@@ -3098,7 +3231,8 @@ export default function TexlexReportPage() {
     });
     const criteriaState = buildCriteriaStateBlock(criteria);
     const effectiveConclusion = resolveTexlexDiagnosticConclusion(diagnosticConclusion);
-    const chronologicalAge = computeChronologicalAge(patientDetails.dob);
+    const details = clientDetailsForGeneration(masterInput);
+    const chronologicalAge = computeChronologicalAge(details.dob);
     const modalityInput = {
       modality: patientDetails.assessmentModality,
       virtualCareReason: patientDetails.virtualCareReason,
@@ -3107,18 +3241,18 @@ export default function TexlexReportPage() {
       await streamTexlexWithCriticSse(
         "/api/generate/recommendations",
         {
-          clientName: patientDetails.clientName,
-          pronouns: patientDetails.pronouns,
+          clientName: details.clientName,
+          pronouns: details.pronouns,
           chronologicalAge,
-          yearLevel: patientDetails.yearLevel,
+          yearLevel: details.yearLevel,
           referringPractitioner: patientDetails.referringPractitioner,
           referringPractitionerType: patientDetails.referringPractitionerType,
-          school: patientDetails.school,
+          school: details.school,
           rawNotes: masterInput,
           criteriaState,
           formulation: clinicalFormulation.trim(),
           functionalImpactSummary: functionalImpactSummary.trim(),
-          ...buildVoiceCriticPayloadExtras(patientDetails, criteria, effectiveConclusion),
+          ...buildVoiceCriticPayloadExtras(details, criteria, effectiveConclusion),
         },
         (delta) => setRecommendations((prev) => prev + delta),
         (meta, finalContent) => {
@@ -3150,6 +3284,7 @@ export default function TexlexReportPage() {
     clinicalFormulation,
     criteria,
     diagnosticConclusion,
+    clientDetailsForGeneration,
     functionalImpactSummary,
     patientDetails,
     rawNotes,
@@ -3352,11 +3487,18 @@ export default function TexlexReportPage() {
       const session = ++genSessionRef.current;
       setSessionSectionsGenerating(true);
 
+      const details = clientDetailsForGeneration(mergedNotes);
       const patientPayload = {
-        clientName: patientDetails.clientName,
-        pronouns: patientDetails.pronouns,
-        chronologicalAge: computeChronologicalAge(patientDetails.dob),
-        yearLevel: patientDetails.yearLevel,
+        clientName: details.clientName,
+        pronouns: details.pronouns,
+        chronologicalAge: computeChronologicalAge(details.dob),
+        yearLevel: details.yearLevel,
+        school: details.school,
+        parent1: details.parent1,
+        parent2: details.parent2,
+        parent1Relationship: details.parent1Relationship,
+        parent2Relationship: details.parent2Relationship,
+        dob: details.dob,
         rawNotes: mergedNotes,
       };
 
@@ -3419,7 +3561,7 @@ export default function TexlexReportPage() {
         }
       }
     },
-    [patientDetails, rawNotes]
+    [clientDetailsForGeneration, rawNotes]
   );
 
   const getCriterionGenerateProps = useCallback(
@@ -3585,6 +3727,8 @@ export default function TexlexReportPage() {
       severityAudit,
       finalizeReviewRuns: finalizeReviewRuns.slice(-20),
       finalPackageReady,
+      referralContact,
+      correspondence,
     };
   }, [
     patientDetails,
@@ -3604,6 +3748,8 @@ export default function TexlexReportPage() {
     severityAudit,
     finalizeReviewRuns,
     finalPackageReady,
+    referralContact,
+    correspondence,
   ]);
 
   const draftIsEffectivelyEmpty = useMemo(
@@ -3751,10 +3897,12 @@ export default function TexlexReportPage() {
     }
     suppressAutosaveRef.current = true;
     cloudResumeHandledPatientRef.current = null;
+    clearTexlexSectionOpenState();
     setReportEpoch((epoch) => epoch + 1);
 
     setDraftResumePrompt(null);
     setLocalDraftRestoredNotice(null);
+    setTodayOpen(true);
 
     const fresh = defaultDraft();
     setPatientDetails(patientDetailsAfterNewReport());
@@ -3784,6 +3932,8 @@ export default function TexlexReportPage() {
     setFinalizeReviewing(false);
     setFinalizeReviewError(null);
     setFinalPackageReady(false);
+    setReferralContact(null);
+    setCorrespondence(null);
     setSessionSectionsGenerating(false);
     setPdfBusyMode(null);
     setSendDrawerOpen(false);
@@ -3799,6 +3949,7 @@ export default function TexlexReportPage() {
     setLastEditAt(0);
     setPdfPreviewOpen(false);
     setPdfPreviewError(null);
+    setPdfPreviewFilename("Texlex-ASD-Report.pdf");
     setPdfPreviewUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
       return null;
@@ -3852,6 +4003,8 @@ export default function TexlexReportPage() {
       setFinalizeReviewRuns([]);
       setFinalizeReviewError(null);
       setFinalPackageReady(false);
+      setReferralContact(null);
+      setCorrespondence(null);
       setEditLimitations(false);
       setGeneratingSectionId(null);
       setSectionGenErrors({});
@@ -3984,29 +4137,34 @@ export default function TexlexReportPage() {
       ).toBlob();
     }
     const stem = safeFilenamePart(reportName);
-    const filename = `${stem}-ASDReport-${cleanDraft.patientDetails.reportDate}.pdf`;
+    const datePart = safeFilenamePart(cleanDraft.patientDetails.reportDate || new Date().toISOString().slice(0, 10));
+    const filename = safePdfFilename(`${stem}-ASDReport-${datePart}.pdf`);
     return { blob, filename };
   }, [persistPayload]);
 
-  const triggerPdfDownload = useCallback((blob: Blob, filename: string) => {
-    downloadBlob(blob, filename);
-  }, []);
-
   const handleDownloadOnly = useCallback(async () => {
     if (pdfBusyMode !== null) return;
+    // Must open before any await or popup blockers kill the tab.
+    const viewer = openPdfViewerSlot();
     setPdfBusyMode("only");
     setClinikoSyncNotice(null);
     try {
       const { blob, filename } = await buildAsdPdfBlob();
-      triggerPdfDownload(blob, filename);
+      deliverPdfBlob(blob, filename, viewer);
+      setPdfPreviewFilename(filename);
       setClinikoSyncNotice(`Downloaded — not saved to ${practiceLabel(cliniko?.source)}.`);
     } catch (error) {
+      try {
+        viewer?.close();
+      } catch {
+        /* ignore */
+      }
       console.error("Texlex PDF export failed:", error);
       window.alert("Could not prepare the PDF. Please try again.");
     } finally {
       setPdfBusyMode(null);
     }
-  }, [buildAsdPdfBlob, cliniko?.source, pdfBusyMode, triggerPdfDownload]);
+  }, [buildAsdPdfBlob, cliniko?.source, pdfBusyMode]);
 
   const finalPdfUnlocked = useMemo(() => {
     if (!finalizeReviewRuns.length) return false;
@@ -4296,7 +4454,12 @@ export default function TexlexReportPage() {
       const keep = (current: string, commit: (next: string) => void) => {
         const next = placeReviewAlternative(current, finding);
         if (next == null) return;
-        if (proposalChangesLockedLevel(current, next, severityLevelA, severityLevelB)) return;
+        if (
+          finding.sectionId === "clinical-formulation" &&
+          proposalChangesLockedLevel(current, next, severityLevelA, severityLevelB)
+        ) {
+          return;
+        }
         if (proposalFlipsConclusion(current, next)) return;
         commit(next);
         placed = true;
@@ -4412,8 +4575,9 @@ export default function TexlexReportPage() {
     setPdfPreviewOpen(true);
     setPdfPreviewError(null);
     try {
-      const { blob } = await buildAsdPdfBlob();
+      const { blob, filename } = await buildAsdPdfBlob();
       const url = URL.createObjectURL(blob);
+      setPdfPreviewFilename(filename);
       setPdfPreviewUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev);
         return url;
@@ -4537,8 +4701,34 @@ export default function TexlexReportPage() {
     [touch]
   );
 
+  const fillClientDetailsFromNotes = useCallback(() => {
+    const extracted = extractClientDemographicsFromNotes(rawNotes);
+    const found = Object.values(extracted).some((value) => value?.trim());
+    const show = (message: string) => {
+      setClinikoToast(message);
+      if (clinikoToastTimerRef.current) clearTimeout(clinikoToastTimerRef.current);
+      clinikoToastTimerRef.current = globalThis.setTimeout(() => {
+        setClinikoToast(null);
+        clinikoToastTimerRef.current = null;
+      }, 5000);
+    };
+    if (!found) {
+      show("The notes do not state a name, date of birth, school, year level, or parent.");
+      return;
+    }
+    const { next, filled } = fillEmptyClientFields(patientDetails, extracted);
+    if (!filled.length) {
+      show("Client details already has those facts. Empty fields were left as they are.");
+      return;
+    }
+    touch();
+    setPatientDetails(next);
+    show(`Filled from the raw notes: ${filled.join(", ")}.`);
+  }, [patientDetails, rawNotes, touch]);
+
   const handleDownloadAndSave = useCallback(async () => {
     if (pdfBusyMode !== null) return;
+    const viewer = openPdfViewerSlot();
     setPdfBusyMode("save");
     setClinikoSyncNotice(null);
     if (cliniko?.patientId && cliniko.syncEnabled && cliniko.source !== "halaxy") {
@@ -4589,7 +4779,8 @@ export default function TexlexReportPage() {
     }
     try {
       const { blob, filename } = await buildAsdPdfBlob();
-      triggerPdfDownload(blob, filename);
+      deliverPdfBlob(blob, filename, viewer);
+      setPdfPreviewFilename(filename);
       const finalisePatientId = cliniko?.patientId;
       let clinikoFileOk = !finalisePatientId;
       if (finalisePatientId) {
@@ -4651,12 +4842,17 @@ export default function TexlexReportPage() {
         document.getElementById("texlex-send")?.scrollIntoView({ behavior: "smooth", block: "start" });
       }, 250);
     } catch (error) {
+      try {
+        viewer?.close();
+      } catch {
+        /* ignore */
+      }
       console.error("Texlex PDF export failed:", error);
       window.alert("Could not prepare the PDF. Please try again.");
     } finally {
       setPdfBusyMode(null);
     }
-  }, [buildAsdPdfBlob, cliniko, patientDetails, pdfBusyMode, triggerPdfDownload]);
+  }, [buildAsdPdfBlob, cliniko, patientDetails, pdfBusyMode]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -4671,6 +4867,31 @@ export default function TexlexReportPage() {
 
   const persistPayloadRef = useRef(persistPayload);
   persistPayloadRef.current = persistPayload;
+  const addressCloudReadyRef = useRef(false);
+  const addressSaveKey = JSON.stringify({
+    correspondence,
+    parentEmail: patientDetails.parentEmail,
+    parent2Email: patientDetails.parent2Email,
+    referringPractitionerEmail: patientDetails.referringPractitionerEmail,
+    referralEmail: referralContact?.email ?? "",
+  });
+
+  useEffect(() => {
+    if (!hydrated) return;
+    if (!addressCloudReadyRef.current) {
+      addressCloudReadyRef.current = true;
+      return;
+    }
+    const patientId = cliniko?.patientId;
+    if (!patientId) return;
+    const timer = window.setTimeout(() => {
+      const payload = { ...persistPayloadRef.current, lastSaved: new Date().toISOString() };
+      void uploadStateToCliniko(payload).then((ok) => {
+        if (ok) setLastCloudSavedAt(payload.lastSaved);
+      });
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [addressSaveKey, cliniko?.patientId, hydrated]);
 
   const writeAsdLocalDraft = useCallback((payload: TexlexReportDraftV1, writeEpoch?: number) => {
     if (writeEpoch !== undefined && writeEpoch !== draftWriteEpochRef.current) return false;
@@ -4777,7 +4998,7 @@ export default function TexlexReportPage() {
     "flex h-auto min-h-11 w-full border-0 border-b border-[#2c455f] bg-transparent px-0 py-2 text-[23px] leading-[1.55] text-[#f4f8fc] shadow-none outline-none placeholder:text-[#7e95ab] focus-visible:border-[#b7d4f5] disabled:cursor-not-allowed disabled:opacity-50";
 
   return (
-    <div className="texlex-report texlex-surface min-h-screen bg-[#102033] font-[family-name:var(--font-geist-sans,system-ui,Inter,sans-serif)] text-[23px] leading-[1.6] text-[#f4f8fc]">
+    <div className="texlex-report texlex-desk texlex-surface min-h-screen bg-[#102033] font-[family-name:var(--font-geist-sans,system-ui,Inter,sans-serif)] text-[23px] leading-[1.6] text-[#f4f8fc]">
       <TexlexReportHeader
         clientName={patientDetails.clientName}
         assessmentLabel="ASD assessment"
@@ -4818,67 +5039,68 @@ export default function TexlexReportPage() {
         onToggleToday={() => setTodayOpen((v) => !v)}
         todayOpen={todayOpen}
         engineHomeHref="/asd-engine"
+        onGenerateAll={handleGenerateReport}
+        generateAllBusy={Boolean(generatingSectionId)}
         statusExtras={
           <>
             {saveToast ? (
-              <span className="font-medium text-emerald-600 dark:text-emerald-500" aria-live="polite">
+              <span className="font-medium text-[#9fc3f2]" aria-live="polite">
                 Saved
               </span>
             ) : null}
             {clinikoToast ? (
-              <span className="font-medium text-foreground" aria-live="polite">
+              <span className="font-medium text-[#eaf1f8]" aria-live="polite">
                 {clinikoToast}
               </span>
             ) : null}
             {clinikoSyncNotice ? (
-              <span className="font-medium text-emerald-600 dark:text-emerald-500" aria-live="polite">
+              <span className="font-medium text-[#9fc3f2]" aria-live="polite">
                 {clinikoSyncNotice}
               </span>
             ) : null}
             {newReportToast ? (
-              <span className="font-medium text-emerald-600 dark:text-emerald-500" aria-live="polite">
+              <span className="font-medium text-[#9fc3f2]" aria-live="polite">
                 Started new report
               </span>
             ) : null}
           </>
         }
+        restoreNotice={
+          localDraftRestoredNotice
+            ? {
+                message: `Draft restored — last saved ${formatLocalDraftClockTime(localDraftRestoredNotice.lastSaved)}`,
+                onDiscard: discardLocalDraftRestored,
+              }
+            : null
+        }
       />
 
-      {localDraftRestoredNotice ? (
-        <div className="border-b border-border/60 bg-muted/30 px-5 py-2">
-          <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-muted-foreground" aria-live="polite">
-              Draft restored — last saved{" "}
-              {formatLocalDraftClockTime(localDraftRestoredNotice.lastSaved)}
-            </p>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="h-7 px-2 text-xs text-muted-foreground"
-              onClick={discardLocalDraftRestored}
-            >
-              Discard
-            </Button>
-          </div>
+      {Object.values(sectionGenErrors).some(Boolean) ? (
+        <div className="border-b border-[#8f3d3d] bg-[#3a1c22] px-6 py-3 text-[16px] text-[#f6d4d4]" role="alert">
+          {Object.entries(sectionGenErrors)
+            .filter((entry): entry is [string, string] => Boolean(entry[1]))
+            .map(([id, message]) => (
+              <p key={id}>{message}</p>
+            ))}
         </div>
       ) : null}
 
       {draftResumePrompt ? (
         <div
-          className="border-b border-amber-300/60 bg-amber-50 px-5 py-3 dark:border-amber-800/60 dark:bg-amber-950/30"
+          className="border-b border-[#2c455f] bg-[#12263a] px-6 py-3.5"
           role="dialog"
           aria-label="Resume draft"
         >
-          <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-foreground">
-              Resume previous draft for {draftResumePrompt.patientLabel}? Last saved {draftResumePrompt.lastSavedLabel}.
+          <div className="mx-auto flex max-w-[1760px] flex-wrap items-center justify-between gap-3">
+            <p className="text-[16px] text-[#c5d4e4]">
+              Resume previous draft for {draftResumePrompt.patientLabel}? Last saved{" "}
+              {draftResumePrompt.lastSavedLabel}.
             </p>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-4">
               <Button
                 type="button"
                 size="sm"
-                variant="default"
+                className="h-9 px-4 text-[15px]"
                 onClick={() => {
                   const linked = cliniko;
                   applyLocalDraftData(draftResumePrompt.stored, { clinicalOnly: true });
@@ -4913,26 +5135,25 @@ export default function TexlexReportPage() {
               >
                 Resume
               </Button>
-              <Button
+              <button
                 type="button"
-                size="sm"
-                variant="outline"
+                className="text-[15px] font-semibold text-[#9fc3f2] underline-offset-4 hover:underline"
                 onClick={() => {
                   setDraftResumePrompt(null);
                 }}
               >
                 Discard
-              </Button>
+              </button>
             </div>
           </div>
         </div>
       ) : null}
 
-      <div className="mx-auto flex max-w-[1600px] gap-6 bg-transparent px-5 py-8">
+      <div className="mx-auto flex max-w-[1760px] gap-6 bg-transparent px-5 py-8">
         <TexlexReportSidebarNav />
 
         <main className="min-w-0 flex-1">
-          <div className="mx-auto max-w-[760px] space-y-8 text-[23px] leading-[1.6]">
+          <div className="mx-auto max-w-[1100px] space-y-3 text-[23px] leading-[1.55]">
             {todayOpen ? (
               <section id="cliniko-calendar">
                 <ClinikoIntakeCard
@@ -4970,8 +5191,7 @@ export default function TexlexReportPage() {
               <section id="cliniko-calendar" className="sr-only" aria-hidden />
             )}
 
-            <section id="scribe">
-              <TexlexSectionHeading className="mb-3">Scribe</TexlexSectionHeading>
+            <TexlexCollapsibleSection id="scribe" title="Scribe">
               <TexlexScribe
                 key={reportEpoch}
                 sessionGenerating={sessionSectionsGenerating}
@@ -4990,7 +5210,7 @@ export default function TexlexReportPage() {
                   {sectionGenErrors["session-sections"]}
                 </p>
               ) : null}
-            </section>
+            </TexlexCollapsibleSection>
 
             <section id="report-header">
               <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
@@ -5004,8 +5224,7 @@ export default function TexlexReportPage() {
               </Card>
             </section>
 
-            <section id="assessment-context">
-              <TexlexSectionHeading className="mb-3">Assessment context</TexlexSectionHeading>
+            <TexlexCollapsibleSection id="assessment-context" title="Assessment context">
               <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
                 <CardContent className={TEXLEX_SECTION_CONTENT_CLASS}>
                   <div className="whitespace-pre-wrap text-[15px] leading-[1.55] text-muted-foreground">
@@ -5013,10 +5232,9 @@ export default function TexlexReportPage() {
                   </div>
                 </CardContent>
               </Card>
-            </section>
+            </TexlexCollapsibleSection>
 
-            <section id="consent">
-              <TexlexSectionHeading className="mb-3">Consent and use of report</TexlexSectionHeading>
+            <TexlexCollapsibleSection id="consent" title="Consent and use of report">
               <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
                 <CardContent className={TEXLEX_SECTION_CONTENT_CLASS}>
                   <div className="whitespace-pre-wrap text-[15px] leading-[1.55] text-muted-foreground">
@@ -5024,7 +5242,7 @@ export default function TexlexReportPage() {
                   </div>
                 </CardContent>
               </Card>
-            </section>
+            </TexlexCollapsibleSection>
 
             <TexlexReportImport
               engine="asd"
@@ -5045,10 +5263,14 @@ export default function TexlexReportPage() {
 
             <TexlexAuditorCaseListPanel className="mb-2" />
 
-            <section id="patient-details">
-              <TexlexSectionHeading className="mb-3">Client details</TexlexSectionHeading>
+            <TexlexCollapsibleSection id="patient-details" title="Client details">
               <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
                 <CardContent className={TEXLEX_SECTION_CONTENT_CLASS}>
+                  <div className="mb-3 flex justify-end">
+                    <Button type="button" variant="outline" size="sm" onClick={fillClientDetailsFromNotes}>
+                      Fill empty fields from notes
+                    </Button>
+                  </div>
                   {(() => {
                     const parentsLine = formatParentsCarers(patientDetails.parent1, patientDetails.parent2);
                     const datesLine = formatAssessmentDatesDisplay(patientDetails.assessmentDates);
@@ -5512,10 +5734,9 @@ export default function TexlexReportPage() {
                   </div>
                 </CardContent>
               </Card>
-            </section>
+            </TexlexCollapsibleSection>
 
-            <section id="diagnostic-conclusion">
-              <TexlexSectionHeading className="mb-3">Diagnostic conclusion</TexlexSectionHeading>
+            <TexlexCollapsibleSection id="diagnostic-conclusion" title="Diagnostic conclusion">
               <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
                 <CardContent className={cn(TEXLEX_SECTION_CONTENT_CLASS, "space-y-3")}>
                   <p className="text-sm text-muted-foreground">
@@ -5559,14 +5780,13 @@ export default function TexlexReportPage() {
                   </fieldset>
                 </CardContent>
               </Card>
-            </section>
+            </TexlexCollapsibleSection>
 
-            <section id="raw-notes">
-              <TexlexSectionHeading className="mb-3">Raw clinical notes</TexlexSectionHeading>
+            <TexlexCollapsibleSection id="raw-notes" title="Raw clinical notes">
               <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
                 <CardContent className={TEXLEX_SECTION_CONTENT_CLASS}>
                   <ReportTextarea
-                    rows={12}
+                    rows={10}
                     value={rawNotes}
                     onChange={(e) => {
                       touch();
@@ -5576,14 +5796,18 @@ export default function TexlexReportPage() {
                     className="rounded-lg"
                   />
                   <SectionCharWordCount text={rawNotes} />
-                  <div className="mt-3 flex flex-wrap items-center justify-end gap-3">
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                    <p className="max-w-[42ch] text-[13px] text-[#849aaf]">
+                      Generate all fills every editable section from these notes. You can still generate
+                      or regenerate each section on its own.
+                    </p>
                     <Button
                       type="button"
                       size="lg"
-                      className="px-5 text-sm font-semibold"
+                      className="min-w-[160px] px-5 text-[15px] font-semibold"
                       onClick={handleGenerateReport}
                     >
-                      {generatingSectionId ? "Stop generation" : "Generate Report"}
+                      {generatingSectionId ? "Stop generation" : "Generate all"}
                     </Button>
                   </div>
                   {sectionGenErrors["report-generation"] ? (
@@ -5591,16 +5815,15 @@ export default function TexlexReportPage() {
                       {sectionGenErrors["report-generation"]}
                     </p>
                   ) : null}
-                  <p className="mt-2 text-right text-xs text-muted-foreground">
-                    Click to populate all editable sections from the raw notes above. Each section can also be generated
-                    or regenerated individually.
-                  </p>
                 </CardContent>
               </Card>
-            </section>
+            </TexlexCollapsibleSection>
 
-            <section id="presenting-concerns">
-              <TexlexSectionHeading className="mb-1">Presenting concerns</TexlexSectionHeading>
+            <TexlexCollapsibleSection
+              id="presenting-concerns"
+              title="Presenting concerns"
+              forceOpen={generatingSectionId === "presenting-concerns"}
+            >
               <Card className={cn(TEXLEX_SECTION_CONTAINER_CLASS, "mt-2")}>
                 <CardContent className={TEXLEX_SECTION_CONTENT_CLASS}>
                   <TexlexSectionRawNotesField>
@@ -5647,6 +5870,7 @@ export default function TexlexReportPage() {
                     Generated section
                     <ReportTextarea
                       rows={8}
+                      follow={generatingSectionId === "presenting-concerns"}
                       value={presentingConcerns}
                       onChange={(e) => {
                         touch();
@@ -5658,10 +5882,14 @@ export default function TexlexReportPage() {
                   </label>
                 </CardContent>
               </Card>
-            </section>
+            </TexlexCollapsibleSection>
 
-            <section id="background" className="space-y-[14px]">
-              <TexlexSectionHeading className="mb-1">Background</TexlexSectionHeading>
+            <TexlexCollapsibleSection
+              id="background"
+              title="Background"
+              forceOpen={Boolean(generatingSectionId?.startsWith("background-"))}
+            >
+              <div className="space-y-[14px]">
               {(
                 [
                   ["pregnancyBirth", "Pregnancy & birth", "background-pregnancy-birth", TEXLEX_SECTION_MODELS.pregnancyBirth],
@@ -5733,6 +5961,7 @@ export default function TexlexReportPage() {
                       Generated subsection
                       <ReportTextarea
                         rows={6}
+                        follow={generatingSectionId === sectionId}
                         value={background[key]}
                         onChange={(e) => {
                           touch();
@@ -5751,10 +5980,15 @@ export default function TexlexReportPage() {
                 </Card>
               );
               })}
-            </section>
+            </div>
+            </TexlexCollapsibleSection>
 
-            <section id="collateral" className="space-y-[14px]">
-              <TexlexSectionHeading className="mb-1">Collateral documents</TexlexSectionHeading>
+            <TexlexCollapsibleSection
+              id="collateral"
+              title="Collateral documents"
+              forceOpen={generatingSectionId === "collateral-summary"}
+            >
+              <div className="space-y-[14px]">
               <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
                 <CardContent className={TEXLEX_SECTION_CONTENT_CLASS}>
                   <div className="space-y-4">
@@ -5783,6 +6017,7 @@ export default function TexlexReportPage() {
                   <h3 className="text-[11pt] font-semibold text-[#0e7c8a]">Collateral Rating Scales and Reports</h3>
                   <ReportTextarea
                     rows={10}
+                    follow={generatingSectionId === "collateral-summary"}
                     value={collateralSummary}
                     onChange={(e) => {
                       touch();
@@ -5828,10 +6063,15 @@ export default function TexlexReportPage() {
                   ) : null}
                 </CardContent>
               </Card>
-            </section>
+            </div>
+            </TexlexCollapsibleSection>
 
-            <section id="dsm-criteria" className="space-y-[14px]">
-              <TexlexSectionHeading>DSM-5-TR criteria (A &amp; B)</TexlexSectionHeading>
+            <TexlexCollapsibleSection
+              id="dsm-criteria"
+              title="DSM-5-TR criteria (A & B)"
+              forceOpen={Boolean(generatingSectionId?.startsWith("criterion-"))}
+            >
+              <div className="space-y-[14px]">
               <div className="whitespace-pre-wrap text-sm text-muted-foreground">{TEXLEX_DSM_INTRO}</div>
               <p className="text-sm text-muted-foreground">
                 Auto-suggested ratings derive from the live marker matrix in the engine assistant. Use the clinician
@@ -5863,6 +6103,7 @@ export default function TexlexReportPage() {
                   inputClass={inputClass}
                   touch={touch}
                   setCriteria={setCriteria}
+                  follow={generatingSectionId === `criterion-${code}`}
                   criterionGenerate={getCriterionGenerateProps(code)}
                 />
               ))}
@@ -5880,6 +6121,7 @@ export default function TexlexReportPage() {
                   inputClass={inputClass}
                   touch={touch}
                   setCriteria={setCriteria}
+                  follow={generatingSectionId === `criterion-${code}`}
                   criterionGenerate={getCriterionGenerateProps(code)}
                 />
               ))}
@@ -5899,17 +6141,23 @@ export default function TexlexReportPage() {
                   inputClass={inputClass}
                   touch={touch}
                   setCriteria={setCriteria}
+                  follow={generatingSectionId === `criterion-${code}`}
                   criterionGenerate={getCriterionGenerateProps(code)}
                 />
               ))}
-            </section>
+            </div>
+            </TexlexCollapsibleSection>
 
-            <section id="functional-impact">
-              <TexlexSectionHeading className="mb-3">Functional impact summary</TexlexSectionHeading>
+            <TexlexCollapsibleSection
+              id="functional-impact"
+              title="Functional impact summary"
+              forceOpen={generatingSectionId === "functional-impact-summary"}
+            >
               <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
                 <CardContent className={TEXLEX_SECTION_CONTENT_CLASS}>
                   <ReportTextarea
                     rows={10}
+                    follow={generatingSectionId === "functional-impact-summary"}
                     value={functionalImpactSummary}
                     onChange={(e) => {
                       touch();
@@ -5955,17 +6203,20 @@ export default function TexlexReportPage() {
                   </div>
                 </CardContent>
               </Card>
-            </section>
+            </TexlexCollapsibleSection>
 
-            <section id="formulation">
-              <span id="clinical-formulation" className="block scroll-mt-28" />
-              <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-baseline sm:justify-between">
-                <TexlexSectionHeading>Clinical formulation and consensus opinion</TexlexSectionHeading>
+            <TexlexCollapsibleSection
+              id="formulation"
+              title="Clinical formulation and consensus opinion"
+              forceOpen={generatingSectionId === "clinical-formulation"}
+              actions={
                 <span className="text-xs text-muted-foreground sm:text-right">
                   Generating with:{" "}
                   {DIAGNOSTIC_CONCLUSION_FORMULATION_LABEL[resolveTexlexDiagnosticConclusion(diagnosticConclusion)]}
                 </span>
-              </div>
+              }
+            >
+              <span id="clinical-formulation" className="block scroll-mt-28" />
               {showDiagnosticConclusionMismatch ? (
                 <div
                   className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-50"
@@ -6081,6 +6332,7 @@ export default function TexlexReportPage() {
                 <CardContent className={TEXLEX_SECTION_CONTENT_CLASS}>
                   <ReportTextarea
                     rows={12}
+                    follow={generatingSectionId === "clinical-formulation"}
                     value={clinicalFormulation}
                     onChange={(e) => {
                       touch();
@@ -6128,14 +6380,18 @@ export default function TexlexReportPage() {
                   />
                 </CardContent>
               </Card>
-            </section>
+            </TexlexCollapsibleSection>
 
-            <section id="recommendations">
-              <TexlexSectionHeading className="mb-3">Recommendations</TexlexSectionHeading>
+            <TexlexCollapsibleSection
+              id="recommendations"
+              title="Recommendations"
+              forceOpen={generatingSectionId === "recommendations"}
+            >
               <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
                 <CardContent className={TEXLEX_SECTION_CONTENT_CLASS}>
                   <ReportTextarea
                     rows={10}
+                    follow={generatingSectionId === "recommendations"}
                     value={recommendations}
                     onChange={(e) => {
                       touch();
@@ -6178,11 +6434,12 @@ export default function TexlexReportPage() {
                   />
                 </CardContent>
               </Card>
-            </section>
+            </TexlexCollapsibleSection>
 
-            <section id="limitations">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <TexlexSectionHeading>Limitations</TexlexSectionHeading>
+            <TexlexCollapsibleSection
+              id="limitations"
+              title="Limitations"
+              actions={
                 <Button
                   type="button"
                   variant="ghost"
@@ -6195,7 +6452,8 @@ export default function TexlexReportPage() {
                 >
                   {editLimitations ? "Lock boilerplate" : "Edit boilerplate"}
                 </Button>
-              </div>
+              }
+            >
               <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
                 <CardContent className={TEXLEX_SECTION_CONTENT_CLASS}>
                   {editLimitations ? (
@@ -6218,7 +6476,7 @@ export default function TexlexReportPage() {
                   )}
                 </CardContent>
               </Card>
-            </section>
+            </TexlexCollapsibleSection>
 
             <TexlexFinalizeReviewPanel
               runs={finalizeReviewRuns}
@@ -6228,14 +6486,19 @@ export default function TexlexReportPage() {
               onAccept={(id) => updateLatestFindingStatus(id, "accepted")}
               onReject={(id) => updateLatestFindingStatus(id, "rejected")}
               onApply={applyFinalizeFinding}
+              onLocate={(finding) => {
+                const el = document.getElementById(finding.sectionId);
+                if (!el) return false;
+                el.scrollIntoView({ behavior: "smooth", block: "center" });
+                return true;
+              }}
               finalPdfUnlocked={finalPdfUnlocked}
               auditChecklist={asdAuditChecklist}
             />
 
             <div id="texlex-send" className="sr-only" aria-hidden />
 
-            <section id="signature">
-              <TexlexSectionHeading className="mb-3">Signature block</TexlexSectionHeading>
+            <TexlexCollapsibleSection id="signature" title="Signature block">
               <Card className={TEXLEX_SECTION_CONTAINER_CLASS}>
                 <CardContent className={TEXLEX_SECTION_CONTENT_CLASS}>
                   <blockquote className="space-y-3 border-l-2 border-border pl-4 text-[15px] leading-[1.55] text-muted-foreground">
@@ -6253,14 +6516,14 @@ export default function TexlexReportPage() {
                   </blockquote>
                 </CardContent>
               </Card>
-            </section>
+            </TexlexCollapsibleSection>
           </div>
         </main>
 
-        <aside className="hidden shrink-0 lg:block">
-          <div className="sticky top-24 w-[380px] overflow-y-auto pb-10" style={{ maxHeight: "calc(100vh - 6rem)" }}>
-            <div className="border-t border-[#2c455f] py-4">
-              <p className="mb-3 text-[18px] font-semibold uppercase tracking-[0.08em] text-[#849aaf]">Assist</p>
+        <aside className="hidden shrink-0 xl:block">
+          <div className="sticky top-24 w-[460px] overflow-y-auto pb-10" style={{ maxHeight: "calc(100vh - 6rem)" }}>
+            <div className="rounded-2xl border border-[#2c455f] bg-[#0f1f30]/80 px-4 py-4">
+              <p className="mb-3 text-[14px] font-semibold uppercase tracking-[0.1em] text-[#849aaf]">Assist</p>
               <EngineAssistant rawNotes={rawNotes} compact />
             </div>
           </div>
@@ -6280,6 +6543,7 @@ export default function TexlexReportPage() {
         blobUrl={pdfPreviewUrl}
         error={pdfPreviewError}
         title={`${patientDetails.clientName.trim() || "Client"} · ASD report`}
+        downloadFilename={pdfPreviewFilename}
         onClose={closePdfPreview}
       />
       <TexlexSendDrawer
@@ -6297,6 +6561,57 @@ export default function TexlexReportPage() {
         buildLetterPdfBase64={buildLetterPdfBase64ForSend}
         onScrollToFinalize={scrollToFinalizeReview}
         clientLabel={patientDetails.clientName}
+        practiceLabel={practiceLabel(cliniko?.source)}
+        practiceLinked={Boolean(cliniko?.patientId)}
+        referringSpecialist={{
+          name: patientDetails.referringPractitioner,
+          role: patientDetails.referringPractitionerType,
+          email: patientDetails.referringPractitionerEmail,
+        }}
+        savedSpecialist={referralContact}
+        savedCorrespondence={correspondence}
+        onRememberSend={(record) => {
+          touch();
+          setPatientDetails((current) => ({
+            ...current,
+            parentEmail: record.parentEmails[0] ?? "",
+            parent2Email: record.parentEmails.slice(1).join(", "),
+            referringPractitionerEmail: record.referrerEmail,
+            ...(record.specialist?.id === "__referrer"
+              ? {
+                  referringPractitioner: record.specialist.name,
+                  referringPractitionerType: record.specialist.role,
+                  referringPractitionerEmail: record.specialist.email || record.referrerEmail,
+                }
+              : {}),
+          }));
+          setReferralContact(record.specialist);
+          setCorrespondence(record.correspondence);
+        }}
+        onSaveReportToPractice={async (pdf) => {
+          const patientId = cliniko?.patientId;
+          const label = practiceLabel(cliniko?.source);
+          if (!patientId) {
+            return { ok: false, message: `No ${label} patient is linked, so the file was not saved there.` };
+          }
+          const uploadRes = await fetch(`${practiceApiBase(cliniko?.source)}/files`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              patientId,
+              filename: pdf.filename,
+              content: pdf.contentBase64,
+              contentType: "application/pdf",
+              encoding: "base64",
+              description: "Texlex report sent to parents",
+            }),
+          });
+          const body = (await uploadRes.json().catch(() => ({}))) as { success?: boolean; error?: string };
+          if (!uploadRes.ok || body.success === false) {
+            return { ok: false, message: body.error || `The email went out. ${label} did not take the file.` };
+          }
+          return { ok: true, message: `Saved to ${label}.` };
+        }}
       />
     </div>
   );

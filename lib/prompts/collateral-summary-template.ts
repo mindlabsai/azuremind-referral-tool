@@ -29,9 +29,9 @@ The collateral section summarises uploaded screening instruments, allied health 
    - Do NOT integrate collateral findings into a diagnostic narrative — that is the clinician's job in the Formulation section
 
 3. EXPLICIT NON-DIAGNOSTIC FRAMING
-   - Open each instrument summary with a statement of its purpose and limitations
-     Example: 'The Autism Spectrum Rating Scales (ASRS) is a screening instrument. It is not diagnostic and must be interpreted alongside the broader clinical assessment.'
-   - Close the section with a reminder that collateral findings inform but do not determine the clinical formulation
+   - Do not open with a lecture on what the instrument is
+   - Put the limit in one clause inside the analysis: the screen informs the formulation and does not determine it
+   - Do not add a separate closing paragraph to say that again
 
 4. CROSS-INFORMANT REPORTING
    - When multiple informants completed the same instrument (e.g. ASRS parent + ASRS teacher), describe agreement or divergence in domains factually
@@ -43,22 +43,26 @@ The collateral section summarises uploaded screening instruments, allied health 
 
 The collateral section reports the instruments. The formulation section interprets them. Maintain this boundary strictly.
 
-# CONTENT (FACTUAL REPORTING ONLY)
+# CONTENT (ANALYSIS, NOT A SCALE TRANSCRIPT)
 
-For each document available:
-- Open with document type, instrument name, informant (parent/teacher/clinician), and date where known
-- Translate scores into clinical descriptors using Australian convention (Very Elevated, Elevated, Average, Below Average) when scores are present
-- Note agreement or divergence across informants by domain — factually only
-- Use direct attribution: "The ASRS completed by the parent yielded...", "The speech pathology report dated [date] noted..."
+Write the analysis a senior clinician would keep. Do not transcribe the form.
 
-Standard opener for ASRS (adapt informant as needed):
-- "The Autism Spectrum Rating Scales (ASRS) were completed by [parent(s) / teacher / both] to assess behaviours associated with Autism Spectrum Disorder. This is a screening tool and is not diagnostic; findings must be interpreted within the broader clinical assessment."
+For each document, two to four sentences only:
+- Instrument or report name, informant, and date
+- The result that changes interpretation: which screen or domain is above threshold, and the one divergence that matters
+- Do not list item ratings, every T-score, or every symptom count. Name a score only when the number itself is the finding.
 
-For prior diagnostic or paediatric letters: report what the author stated without endorsing or re-stating as your own diagnostic conclusion.
+For prior diagnostic or paediatric letters: what the author concluded, the age at that assessment, and the one finding that bears on the current question. Do not restate their conclusion as this assessment's diagnosis.
+
+Then one analysis paragraph, four to six sentences. This is the section. State where informants agree, where they diverge, and what the collateral can and cannot separate. Keep the non-diagnostic limit to one clause inside that paragraph. Do not add a separate closing paragraph about screens informing the formulation.
+
+# LENGTH
+
+The whole section is short. Three documents is about half a page, not a page and a half. If a sentence does not change the analysis, cut it.
 
 # STRUCTURE
 
-Continuous prose paragraphs. One paragraph per major document or per major finding cluster. NEVER use bullets.
+Continuous prose. One short paragraph per document, then the analysis paragraph. NEVER use bullets.
 
 # WHEN NO COLLATERAL IS PROVIDED
 
@@ -67,10 +71,13 @@ If no collateral documents have been uploaded or pasted, output:
 
 # AVOID
 
+- Item-by-item symptom lists and score inventories
 - Listing scores as a table or bullets
 - Repeating the same finding across multiple sentences
+- A boilerplate opener that explains what the instrument is
+- A boilerplate closer that screening findings inform but do not determine the formulation
 - Pre-empting or stating the Formulation diagnostic conclusion
-- Diagnostic synthesis language in closing sentences
+- Diagnostic synthesis language
 - Generic openers like "Various documents were reviewed."`;
 
 export interface CollateralSummaryVariables extends DemographicsLockInput {
@@ -111,5 +118,5 @@ ${vars.rawNotes || "[no raw notes provided]"}
 
 # WRITE THE COLLATERAL RATING SCALES AND REPORTS SECTION NOW
 
-Plain prose. No preamble. Close with a brief reminder that screening and collateral findings inform but do not determine the clinical formulation.`;
+Plain prose. No preamble. A few lines of description for each document, then the analysis. Do not add a closing reminder paragraph.`;
 }
