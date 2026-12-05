@@ -41,7 +41,21 @@ export type ReferralDoctor = {
   name: string;
   role: string;
   clinic: string;
+  email?: string;
 };
+
+export function parseReferralContact(value: unknown): ReferralDoctor | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Partial<ReferralDoctor>;
+  if (typeof row.name !== "string" || !row.name.trim()) return null;
+  return {
+    id: typeof row.id === "string" && row.id.trim() ? row.id.trim() : "saved-specialist",
+    name: row.name.trim(),
+    role: typeof row.role === "string" ? row.role.trim() : "",
+    clinic: typeof row.clinic === "string" ? row.clinic.trim() : "",
+    email: typeof row.email === "string" ? row.email.trim() : "",
+  };
+}
 
 export const BUILTIN_REFERRAL_DOCTORS: ReferralDoctor[] = [
   { id: "chaandini-subramaniam", name: "Dr Chaandini Subramaniam", role: "", clinic: "" },
@@ -103,8 +117,8 @@ export const LETTER_KIND_OPTIONS: Array<{ value: LetterKind; label: string; desc
   },
   {
     value: "enclosed-report",
-    label: "Report to paediatrician",
-    description: "A short warm note. The report for this person is attached.",
+    label: "Report to specialist",
+    description: "Letter to the specialist who is seeing this client.",
   },
   {
     value: "referrer-update",
@@ -126,7 +140,7 @@ export function letterDocumentTitle(kind: LetterKind): string {
     case "dr-muru-referral":
       return "REFERRAL LETTER";
     case "enclosed-report":
-      return "LETTER";
+      return "CLINICAL LETTER";
     case "referrer-update":
       return "CLINICAL UPDATE LETTER";
     case "custom":
@@ -146,7 +160,9 @@ export function letterDocumentSubtitle(kind: LetterKind, pathway: LetterPathway 
         ? "Consensus-based medical review — ADHD pathway"
         : "Consensus-based medical review — Autism Spectrum Disorder pathway";
     case "enclosed-report":
-      return "Enclosing the assessment report";
+      return isAdhd
+        ? "ADHD assessment report for the treating specialist"
+        : "Assessment report for the treating specialist";
     case "referrer-update":
       return isAdhd
         ? "ADHD assessment outcome"
@@ -189,7 +205,9 @@ export function buildLetterSubject(kind: LetterKind, fields: LetterMergeFields):
     case "dr-muru-referral":
       return `Referral for consensus medical review — ${name}`;
     case "enclosed-report":
-      return `Report for ${name}`;
+      return isAdhd
+        ? `ADHD assessment report for ${name}`
+        : `Assessment report for ${name}`;
     case "referrer-update":
       return isAdhd
         ? `ADHD assessment update — ${name}`
@@ -231,13 +249,19 @@ export function buildLetterBody(
     return [
       `Dear ${parents},`,
       "",
-      `Please find enclosed the completed ${reportNoun} for ${name} (DOB ${line(fields.dob)}; chronological age ${age}).`,
+      `This letter is the completed ${reportNoun} for ${name} (DOB ${line(fields.dob)}; chronological age ${age}).`,
       "",
       `This assessment was conducted ${modality} as part of the ${pathwayName}. The report summarises clinical findings, functional impact, and recommendations to support ${first} at home and at school (${school}, Year ${year}).`,
       "",
       "Please keep this document confidential and share it only with those involved in care or educational planning, unless you are authorised or required by law to distribute it more widely.",
       "",
       "If you have questions about next steps in the pathway, you are welcome to contact the clinic.",
+      "",
+      "Resources for you",
+      "",
+      "Reeboot AI — a supportive tool while you wait for care. Built with evidence-based principles, for ages 18 and over: https://www.reebootai.com",
+      "App Store: https://apps.apple.com/app/reeboot-ai/id6755493226",
+      "Google Play: https://play.google.com/store/apps/details?id=com.reebootai",
     ].join("\n");
   }
 
@@ -259,8 +283,8 @@ export function buildLetterBody(
     lines.push(
       "",
       isAdhd
-        ? "The enclosed report contains the full clinical formulation, DSM-5-TR ADHD criterion analysis, functional impact summary, and recommendations. I would be grateful for your review and ratification as clinically appropriate, including consideration of co-occurring concerns raised in the report."
-        : "The enclosed report contains the full clinical formulation, DSM-5-TR criterion analysis, functional impact summary, and recommendations. I would be grateful for your review and ratification as clinically appropriate, including consideration of co-occurring concerns raised in the report.",
+        ? "This letter sets out the clinical formulation, DSM-5-TR ADHD criterion analysis, functional impact, and recommendations. I would be grateful for your review and ratification as clinically appropriate, including consideration of co-occurring concerns raised here."
+        : "This letter sets out the clinical formulation, DSM-5-TR criterion analysis, functional impact, and recommendations. I would be grateful for your review and ratification as clinically appropriate, including consideration of co-occurring concerns raised here.",
       "",
       "Please contact me if any additional information is required."
     );
@@ -272,21 +296,25 @@ export function buildLetterBody(
     const greeting =
       chosen.id === "murugesh-nidyananda" ? "Dr Muru" : referralSalutation(chosen.name);
     const heading = [chosen.name.trim(), chosen.role.trim(), chosen.clinic.trim()].filter(Boolean);
-    const who = name === "—" ? "this young person" : name;
-    const firstName = first === "—" ? who : first;
-    return [
+    const lines = [
       ...heading,
       "",
       `Dear ${greeting},`,
       "",
-      "I hope you are well.",
+      `I am writing with the completed ${reportNoun} for ${name} (DOB ${line(fields.dob)}; chronological age ${age}).`,
       "",
-      `Please find attached the report for ${who}. I have completed the assessment and wanted you to have it.`,
+      `This assessment was conducted ${modality} as part of the ${pathwayName}. Summary of outcome: ${conclusion}${severity ? ` ${severity}` : ""}`,
       "",
-      `If there is anything you would like to talk through, please get in touch. I am very happy to help.`,
+      `School: ${school} (Year ${year}).`,
+    ];
+    if (referrer !== "—") lines.push(`Referring practitioner: ${referrerLine}.`);
+    lines.push(
       "",
-      `Thank you for your care of ${firstName}.`,
-    ].join("\n");
+      `This letter sets out the clinical findings, functional impact, and recommendations for ${first}.`,
+      "",
+      "Please contact me if you would like to discuss the findings."
+    );
+    return lines.join("\n");
   }
 
   if (kind === "referrer-update") {
@@ -297,11 +325,11 @@ export function buildLetterBody(
       "",
       `Thank you for referring ${name} (DOB ${line(fields.dob)}; chronological age ${age}) for ${conditionLabel} assessment.`,
       "",
-      `Please find enclosed the completed assessment report. Summary of outcome: ${conclusion}${severity ? ` ${severity}` : ""}`,
+      `The assessment is complete. Summary of outcome: ${conclusion}${severity ? ` ${severity}` : ""}`,
       "",
       `School context: ${school}, Year ${year}.`,
       "",
-      "Recommendations and next steps are detailed in the report. I remain available to discuss the findings if that would be helpful.",
+      "I remain available to discuss the findings if that would be helpful.",
     ].join("\n");
   }
 
@@ -322,6 +350,13 @@ function escapeHtml(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
+function linkifyEscaped(value: string): string {
+  return value.replace(
+    /https?:\/\/[^\s<]+/g,
+    (url) => `<a href="${url}" style="color:#0e7c8a;text-decoration:underline;">${url}</a>`
+  );
+}
+
 /** Email HTML styled to match Texlex PDF correspondence (Helvetica, teal brand, CONFIDENTIAL). */
 export function buildLetterEmailHtml(
   kind: LetterKind,
@@ -332,7 +367,7 @@ export function buildLetterEmailHtml(
   const subtitle = letterDocumentSubtitle(kind, fields.pathway ?? "asd");
   const regarding = buildLetterRegardingLine(fields);
   const date = line(fields.reportDate);
-  const bodyHtml = escapeHtml(letterBody).replace(/\n/g, "<br/>");
+  const bodyHtml = linkifyEscaped(escapeHtml(letterBody)).replace(/\n/g, "<br/>");
   const client = escapeHtml(fields.clientName || "Client");
 
   return `<!DOCTYPE html>

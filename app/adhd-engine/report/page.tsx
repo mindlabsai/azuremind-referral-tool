@@ -20,6 +20,7 @@ import {
   type TexlexPdfBusyMode,
 } from "@/app/asd-engine/report/components/TexlexReportHeader";
 import { TexlexSendDrawer } from "@/app/asd-engine/report/components/TexlexSendDrawer";
+import { parseCorrespondence, type CorrespondenceRecord } from "@/app/asd-engine/report/components/TexlexSendPanel";
 import type { ClinikoBaseline, ClinikoDraftState } from "@/lib/texlex-cliniko-sync";
 import { practiceApiBase, practiceLabel, readStoredPracticeSource } from "@/lib/practice-source";
 import {
@@ -96,8 +97,8 @@ import {
   TEXLEX_SECTION_CONTENT_CLASS,
 } from "@/app/asd-engine/report/constants/texlexSectionSurface";
 import { TexlexFinalizeReviewPanel } from "@/app/asd-engine/report/components/TexlexFinalizeReviewPanel";
-import type { LetterKind, LetterMergeFields } from "@/lib/texlex-comms/letters";
-import { parseRecipientList } from "@/lib/texlex-comms/letters";
+import type { LetterKind, LetterMergeFields, ReferralDoctor } from "@/lib/texlex-comms/letters";
+import { parseRecipientList, parseReferralContact } from "@/lib/texlex-comms/letters";
 import { buildAdhdReviewSections } from "@/lib/texlex-finalize-review/assemble-corpus";
 import { placeReviewAlternative } from "@/lib/texlex-finalize-review/apply-minimal";
 import {
@@ -682,6 +683,8 @@ type AdhdSavedState = {
   lastSaved?: string;
   finalPackageReady?: boolean;
   finalizeReviewRuns?: ReviewRun[];
+  referralContact?: ReferralDoctor | null;
+  correspondence?: CorrespondenceRecord | null;
 };
 
 function adhdSavedStateHasResumableContent(state: AdhdSavedState): boolean {
@@ -952,6 +955,8 @@ export default function AdhdReportPage() {
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
   const [pdfPreviewError, setPdfPreviewError] = useState<string | null>(null);
   const [finalPackageReady, setFinalPackageReady] = useState(false);
+  const [referralContact, setReferralContact] = useState<ReferralDoctor | null>(null);
+  const [correspondence, setCorrespondence] = useState<CorrespondenceRecord | null>(null);
   const [sendDrawerOpen, setSendDrawerOpen] = useState(false);
   const [todayOpen, setTodayOpen] = useState(true);
   const [finalizeReviewRuns, setFinalizeReviewRuns] = useState<ReviewRun[]>([]);
@@ -1721,6 +1726,8 @@ export default function AdhdReportPage() {
       lastSaved: new Date().toISOString(),
       finalPackageReady,
       finalizeReviewRuns: finalizeReviewRuns.slice(-20),
+      referralContact,
+      correspondence,
     }),
     [
       patientDetails,
@@ -1743,6 +1750,8 @@ export default function AdhdReportPage() {
       formulation,
       finalPackageReady,
       finalizeReviewRuns,
+      referralContact,
+      correspondence,
     ]
   );
 
@@ -1909,6 +1918,8 @@ export default function AdhdReportPage() {
     setPdfPreviewOpen(false);
     setPdfPreviewError(null);
     setFinalPackageReady(false);
+    setReferralContact(null);
+    setCorrespondence(null);
     setFinalizeReviewRuns([]);
     setFinalizeReviewing(false);
     setFinalizeReviewError(null);
@@ -2560,6 +2571,8 @@ export default function AdhdReportPage() {
     setSectionTexts(nextSections);
     if (typeof state.lastSaved === "string") setLastSavedAt(state.lastSaved);
     setFinalPackageReady(state.finalPackageReady === true);
+    setReferralContact(parseReferralContact(state.referralContact));
+    setCorrespondence(parseCorrespondence(state.correspondence));
     if (Array.isArray(state.finalizeReviewRuns)) {
       setFinalizeReviewRuns(state.finalizeReviewRuns.slice(-20) as ReviewRun[]);
     }
@@ -2681,6 +2694,33 @@ export default function AdhdReportPage() {
 
   const persistLocalDraftNowRef = useRef(persistLocalDraftNow);
   persistLocalDraftNowRef.current = persistLocalDraftNow;
+  const buildSaveStateRef = useRef(buildSaveState);
+  buildSaveStateRef.current = buildSaveState;
+  const addressCloudReadyRef = useRef(false);
+  const addressSaveKey = JSON.stringify({
+    correspondence,
+    parentEmail: patientDetails.parentEmail,
+    parent2Email: patientDetails.parent2Email,
+    referringPractitionerEmail: patientDetails.referringPractitionerEmail,
+    referralEmail: referralContact?.email ?? "",
+  });
+
+  useEffect(() => {
+    if (!localDraftHydratedRef.current) return;
+    if (!addressCloudReadyRef.current) {
+      addressCloudReadyRef.current = true;
+      return;
+    }
+    const patientId = cliniko?.patientId;
+    if (!patientId) return;
+    const timer = window.setTimeout(() => {
+      const state = { ...buildSaveStateRef.current(), lastSaved: new Date().toISOString() };
+      void saveReportStateForEngine("adhd", patientId, state).then((ok) => {
+        if (ok) setLastCloudSavedAt(state.lastSaved);
+      });
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [addressSaveKey, cliniko?.patientId]);
 
   // Continuous localStorage autosave (debounced). Does not replace Supabase confirmed-save.
   useEffect(() => {
@@ -3802,6 +3842,57 @@ export default function AdhdReportPage() {
         reportAttachLabel="Attach final ADHD report PDF"
         onScrollToFinalize={scrollToFinalizeReview}
         clientLabel={patientDetails.clientName}
+        practiceLabel={practiceLabel(cliniko?.source)}
+        practiceLinked={Boolean(cliniko?.patientId)}
+        referringSpecialist={{
+          name: patientDetails.referringPractitioner,
+          role: patientDetails.referringPractitionerType,
+          email: patientDetails.referringPractitionerEmail,
+        }}
+        savedSpecialist={referralContact}
+        savedCorrespondence={correspondence}
+        onRememberSend={(record) => {
+          touch();
+          setPatientDetails((current) => ({
+            ...current,
+            parentEmail: record.parentEmails[0] ?? "",
+            parent2Email: record.parentEmails.slice(1).join(", "),
+            referringPractitionerEmail: record.referrerEmail,
+            ...(record.specialist?.id === "__referrer"
+              ? {
+                  referringPractitioner: record.specialist.name,
+                  referringPractitionerType: record.specialist.role,
+                  referringPractitionerEmail: record.specialist.email || record.referrerEmail,
+                }
+              : {}),
+          }));
+          setReferralContact(record.specialist);
+          setCorrespondence(record.correspondence);
+        }}
+        onSaveReportToPractice={async (pdf) => {
+          const patientId = cliniko?.patientId;
+          const label = practiceLabel(cliniko?.source);
+          if (!patientId) {
+            return { ok: false, message: `No ${label} patient is linked, so the file was not saved there.` };
+          }
+          const uploadRes = await fetch(`${practiceApiBase(cliniko?.source)}/files`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              patientId,
+              filename: pdf.filename,
+              content: pdf.contentBase64,
+              contentType: "application/pdf",
+              encoding: "base64",
+              description: "Texlex report sent to parents",
+            }),
+          });
+          const body = (await uploadRes.json().catch(() => ({}))) as { success?: boolean; error?: string };
+          if (!uploadRes.ok || body.success === false) {
+            return { ok: false, message: body.error || `The email went out. ${label} did not take the file.` };
+          }
+          return { ok: true, message: `Saved to ${label}.` };
+        }}
       />
     </div>
   );

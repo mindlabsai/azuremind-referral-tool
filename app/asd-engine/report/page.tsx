@@ -86,9 +86,10 @@ import { TexlexReportImport } from "./components/TexlexReportImport";
 import { TexlexAuditorCaseListPanel } from "./components/TexlexAuditorCaseListPanel";
 import { TexlexFinalizeReviewPanel } from "./components/TexlexFinalizeReviewPanel";
 import { TexlexSendDrawer } from "./components/TexlexSendDrawer";
+import { parseCorrespondence, type CorrespondenceRecord } from "./components/TexlexSendPanel";
 import { buildAsdAuditChecklist } from "@/lib/texlex-finalize-review/audit-checklist";
-import type { LetterKind, LetterMergeFields } from "@/lib/texlex-comms/letters";
-import { parseRecipientList } from "@/lib/texlex-comms/letters";
+import type { LetterKind, LetterMergeFields, ReferralDoctor } from "@/lib/texlex-comms/letters";
+import { parseRecipientList, parseReferralContact } from "@/lib/texlex-comms/letters";
 import { buildAsdReviewSections } from "@/lib/texlex-finalize-review/assemble-corpus";
 import { placeReviewAlternative } from "@/lib/texlex-finalize-review/apply-minimal";
 import {
@@ -1669,6 +1670,10 @@ export type TexlexReportDraftV1 = {
   finalizeReviewRuns?: ReviewRun[];
   /** True after Final PDF downloaded (+ Cliniko attempt). Unlocks Send via Texlex. */
   finalPackageReady?: boolean;
+  /** Specialist copied when the report was sent. */
+  referralContact?: ReferralDoctor | null;
+  /** Who each letter is addressed to, and the five copy addresses. */
+  correspondence?: CorrespondenceRecord | null;
 };
 
 const A_CRITERION_CODES = ["A1", "A2", "A3"] as const satisfies readonly CriterionCode[];
@@ -1749,6 +1754,8 @@ function buildComparableDraftFromStorage(data: Partial<TexlexReportDraftV1>): Om
       ? (data.finalizeReviewRuns as ReviewRun[]).slice(-20)
       : [],
     finalPackageReady: data.finalPackageReady === true,
+    referralContact: parseReferralContact(data.referralContact),
+    correspondence: parseCorrespondence(data.correspondence),
   };
 }
 
@@ -1770,6 +1777,8 @@ function defaultDraft(): Omit<TexlexReportDraftV1, "lastSaved"> {
     severityAudit: null,
     finalizeReviewRuns: [],
     finalPackageReady: false,
+    referralContact: null,
+    correspondence: null,
   };
 }
 
@@ -2135,6 +2144,8 @@ export default function TexlexReportPage() {
   const [finalizeReviewing, setFinalizeReviewing] = useState(false);
   const [finalizeReviewError, setFinalizeReviewError] = useState<string | null>(null);
   const [finalPackageReady, setFinalPackageReady] = useState(false);
+  const [referralContact, setReferralContact] = useState<ReferralDoctor | null>(null);
+  const [correspondence, setCorrespondence] = useState<CorrespondenceRecord | null>(null);
   const [sendDrawerOpen, setSendDrawerOpen] = useState(false);
   const [todayOpen, setTodayOpen] = useState(true);
   const [editLimitations, setEditLimitations] = useState(false);
@@ -2286,6 +2297,8 @@ export default function TexlexReportPage() {
     if (typeof data.finalPackageReady === "boolean") {
       setFinalPackageReady(data.finalPackageReady);
     }
+    setReferralContact(parseReferralContact(data.referralContact));
+    setCorrespondence(parseCorrespondence(data.correspondence));
     if (typeof data.lastSaved === "string") setLastSavedAt(data.lastSaved);
   }, []);
 
@@ -3714,6 +3727,8 @@ export default function TexlexReportPage() {
       severityAudit,
       finalizeReviewRuns: finalizeReviewRuns.slice(-20),
       finalPackageReady,
+      referralContact,
+      correspondence,
     };
   }, [
     patientDetails,
@@ -3733,6 +3748,8 @@ export default function TexlexReportPage() {
     severityAudit,
     finalizeReviewRuns,
     finalPackageReady,
+    referralContact,
+    correspondence,
   ]);
 
   const draftIsEffectivelyEmpty = useMemo(
@@ -3915,6 +3932,8 @@ export default function TexlexReportPage() {
     setFinalizeReviewing(false);
     setFinalizeReviewError(null);
     setFinalPackageReady(false);
+    setReferralContact(null);
+    setCorrespondence(null);
     setSessionSectionsGenerating(false);
     setPdfBusyMode(null);
     setSendDrawerOpen(false);
@@ -3984,6 +4003,8 @@ export default function TexlexReportPage() {
       setFinalizeReviewRuns([]);
       setFinalizeReviewError(null);
       setFinalPackageReady(false);
+      setReferralContact(null);
+      setCorrespondence(null);
       setEditLimitations(false);
       setGeneratingSectionId(null);
       setSectionGenErrors({});
@@ -4433,7 +4454,12 @@ export default function TexlexReportPage() {
       const keep = (current: string, commit: (next: string) => void) => {
         const next = placeReviewAlternative(current, finding);
         if (next == null) return;
-        if (proposalChangesLockedLevel(current, next, severityLevelA, severityLevelB)) return;
+        if (
+          finding.sectionId === "clinical-formulation" &&
+          proposalChangesLockedLevel(current, next, severityLevelA, severityLevelB)
+        ) {
+          return;
+        }
         if (proposalFlipsConclusion(current, next)) return;
         commit(next);
         placed = true;
@@ -4841,6 +4867,31 @@ export default function TexlexReportPage() {
 
   const persistPayloadRef = useRef(persistPayload);
   persistPayloadRef.current = persistPayload;
+  const addressCloudReadyRef = useRef(false);
+  const addressSaveKey = JSON.stringify({
+    correspondence,
+    parentEmail: patientDetails.parentEmail,
+    parent2Email: patientDetails.parent2Email,
+    referringPractitionerEmail: patientDetails.referringPractitionerEmail,
+    referralEmail: referralContact?.email ?? "",
+  });
+
+  useEffect(() => {
+    if (!hydrated) return;
+    if (!addressCloudReadyRef.current) {
+      addressCloudReadyRef.current = true;
+      return;
+    }
+    const patientId = cliniko?.patientId;
+    if (!patientId) return;
+    const timer = window.setTimeout(() => {
+      const payload = { ...persistPayloadRef.current, lastSaved: new Date().toISOString() };
+      void uploadStateToCliniko(payload).then((ok) => {
+        if (ok) setLastCloudSavedAt(payload.lastSaved);
+      });
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [addressSaveKey, cliniko?.patientId, hydrated]);
 
   const writeAsdLocalDraft = useCallback((payload: TexlexReportDraftV1, writeEpoch?: number) => {
     if (writeEpoch !== undefined && writeEpoch !== draftWriteEpochRef.current) return false;
@@ -6510,6 +6561,57 @@ export default function TexlexReportPage() {
         buildLetterPdfBase64={buildLetterPdfBase64ForSend}
         onScrollToFinalize={scrollToFinalizeReview}
         clientLabel={patientDetails.clientName}
+        practiceLabel={practiceLabel(cliniko?.source)}
+        practiceLinked={Boolean(cliniko?.patientId)}
+        referringSpecialist={{
+          name: patientDetails.referringPractitioner,
+          role: patientDetails.referringPractitionerType,
+          email: patientDetails.referringPractitionerEmail,
+        }}
+        savedSpecialist={referralContact}
+        savedCorrespondence={correspondence}
+        onRememberSend={(record) => {
+          touch();
+          setPatientDetails((current) => ({
+            ...current,
+            parentEmail: record.parentEmails[0] ?? "",
+            parent2Email: record.parentEmails.slice(1).join(", "),
+            referringPractitionerEmail: record.referrerEmail,
+            ...(record.specialist?.id === "__referrer"
+              ? {
+                  referringPractitioner: record.specialist.name,
+                  referringPractitionerType: record.specialist.role,
+                  referringPractitionerEmail: record.specialist.email || record.referrerEmail,
+                }
+              : {}),
+          }));
+          setReferralContact(record.specialist);
+          setCorrespondence(record.correspondence);
+        }}
+        onSaveReportToPractice={async (pdf) => {
+          const patientId = cliniko?.patientId;
+          const label = practiceLabel(cliniko?.source);
+          if (!patientId) {
+            return { ok: false, message: `No ${label} patient is linked, so the file was not saved there.` };
+          }
+          const uploadRes = await fetch(`${practiceApiBase(cliniko?.source)}/files`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              patientId,
+              filename: pdf.filename,
+              content: pdf.contentBase64,
+              contentType: "application/pdf",
+              encoding: "base64",
+              description: "Texlex report sent to parents",
+            }),
+          });
+          const body = (await uploadRes.json().catch(() => ({}))) as { success?: boolean; error?: string };
+          if (!uploadRes.ok || body.success === false) {
+            return { ok: false, message: body.error || `The email went out. ${label} did not take the file.` };
+          }
+          return { ok: true, message: `Saved to ${label}.` };
+        }}
       />
     </div>
   );

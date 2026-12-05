@@ -17,6 +17,8 @@ function swapFromInstruction(finding: ReviewFinding): ReviewApplyHint | null {
   const edit = finding.suggestedEdit?.trim() ?? "";
   const excerpt = finding.evidenceExcerpt?.trim() ?? "";
   const detail = finding.detail ?? "";
+  // A full passage can contain a quoted phrase. That phrase is not a swap instruction.
+  if (edit.length > 160 && !MANUAL_INSTRUCTION.test(edit) && !/^replace\b/i.test(edit)) return null;
 
   const replaceCmd = edit.match(
     /replace\s+(.+?)\s+with\s+(.+?)(?:\s+to\s+match|\s+so\b|\s+exactly\b|[.]|$)/i
@@ -177,6 +179,60 @@ function sectionOpensWith(section: string, excerpt: string): boolean {
   return at >= 0 && at <= 80;
 }
 
+function wordSet(value: string): Set<string> {
+  return new Set(foldMatch(value).split(/\W+/).filter((word) => word.length > 3));
+}
+
+/** Share of the shorter passage's words that also appear in the other. */
+function contentOverlap(section: string, replacement: string): number {
+  const left = wordSet(section);
+  const right = wordSet(replacement);
+  if (!left.size || !right.size) return 0;
+  let shared = 0;
+  for (const word of left) if (right.has(word)) shared += 1;
+  return shared / Math.min(left.size, right.size);
+}
+
+/**
+ * The suggestion is a rewrite of this section, not a one-line swap.
+ * Review quotes are often stitched with ellipses, so the quote itself is not in the draft.
+ */
+function isSectionRewrite(section: string, replacement: string): boolean {
+  const base = section.trim();
+  const next = replacement.trim();
+  if (base.length < 200 || next.length < 400) return false;
+  if (next.length < Math.round(base.length * 0.7)) return false;
+  return contentOverlap(base, next) >= 0.45;
+}
+
+/** A quote joined with "..." still names a real span when each piece is in the section. */
+function ellipsisSpan(section: string, excerpt: string): { start: number; end: number } | null {
+  const parts = excerpt
+    .split(/\s*(?:\.{3}|…)\s*/)
+    .map((part) => part.trim())
+    .filter((part) => part.length >= 12);
+  if (parts.length < 2) return null;
+  let searchFrom = 0;
+  let start = -1;
+  let end = -1;
+  for (const part of parts) {
+    let pattern: RegExp;
+    try {
+      pattern = new RegExp(part.split(/\s+/).map(flexWord).join("\\s+"), "i");
+    } catch {
+      return null;
+    }
+    const found = pattern.exec(section.slice(searchFrom));
+    if (!found || found.index == null) return null;
+    const at = searchFrom + found.index;
+    if (start < 0) start = at;
+    end = at + found[0].length;
+    searchFrom = end;
+  }
+  if (start < 0 || end <= start) return null;
+  return { start, end };
+}
+
 const REPEAT_ATTRIBUTION =
   /\b(?:parents? report|they describe|on parent account|parents? note|parents? describe|they report)\b/gi;
 
@@ -246,10 +302,22 @@ export function placeReviewAlternative(section: string, finding: ReviewFinding):
   if (direct !== section) return direct;
 
   const pattern = openingPattern(excerpt, 14);
-  if (!pattern) return null;
-  const found = pattern.exec(section);
-  if (!found || found.index == null) return null;
-  if (isPassageRewrite(excerpt, replacement) && found.index <= 80) return replacement;
-  const next = `${section.slice(0, found.index)}${replacement}${section.slice(found.index + found[0].length)}`;
-  return next === section ? null : next;
+  if (pattern) {
+    const found = pattern.exec(section);
+    if (found && found.index != null) {
+      if (isPassageRewrite(excerpt, replacement) && found.index <= 80) return replacement;
+      const next = `${section.slice(0, found.index)}${replacement}${section.slice(found.index + found[0].length)}`;
+      if (next !== section) return next;
+    }
+  }
+
+  if (isSectionRewrite(section, replacement)) return replacement;
+
+  const span = ellipsisSpan(section, excerpt);
+  if (!span) return null;
+  if (isPassageRewrite(excerpt, replacement) && span.end - span.start > section.trim().length * 0.6) {
+    return replacement;
+  }
+  const spanned = `${section.slice(0, span.start)}${replacement}${section.slice(span.end)}`;
+  return spanned === section ? null : spanned;
 }

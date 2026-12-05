@@ -2,7 +2,8 @@
 
 import { useEffect } from "react";
 import { TexlexSendPanel } from "./TexlexSendPanel";
-import type { LetterKind, LetterMergeFields, RecipientBuckets, SendAudience } from "@/lib/texlex-comms/letters";
+import type { LetterKind, LetterMergeFields, RecipientBuckets, ReferralDoctor, SendAudience } from "@/lib/texlex-comms/letters";
+import type { CorrespondenceRecord, SendRememberRecord } from "./TexlexSendPanel";
 
 type PdfAttachment = { filename: string; contentBase64: string };
 
@@ -19,6 +20,13 @@ type Props = {
   clientLabel?: string;
   initialLetterKind?: LetterKind;
   initialAudience?: SendAudience;
+  referringSpecialist?: { name: string; role: string; email: string } | null;
+  savedSpecialist?: ReferralDoctor | null;
+  savedCorrespondence?: CorrespondenceRecord | null;
+  onRememberSend?: (record: SendRememberRecord) => void;
+  onSaveReportToPractice?: (pdf: PdfAttachment) => Promise<{ ok: boolean; message: string }>;
+  practiceLabel?: string;
+  practiceLinked?: boolean;
 };
 
 export function TexlexSendDrawer({
@@ -33,7 +41,13 @@ export function TexlexSendDrawer({
   onScrollToFinalize,
   clientLabel,
   initialLetterKind,
-  initialAudience,
+  referringSpecialist,
+  savedSpecialist,
+  savedCorrespondence,
+  onRememberSend,
+  onSaveReportToPractice,
+  practiceLabel,
+  practiceLinked,
 }: Props) {
   useEffect(() => {
     if (!open) return;
@@ -66,7 +80,7 @@ export function TexlexSendDrawer({
           <div className="min-w-0 flex-1">
             <h2 className="text-[26px] font-extrabold tracking-tight text-[#075E63]">Send report</h2>
             <p className="mt-1 text-[15px] text-[#5A6B6C]">
-              {name} · builds PDF · Azure Mind preview
+              {name} · parents, specialist, {practiceLabel || "Cliniko"}
             </p>
           </div>
           <button
@@ -92,7 +106,13 @@ export function TexlexSendDrawer({
             }}
             embedded
             initialLetterKind={initialLetterKind}
-            initialAudience={initialAudience}
+            referringSpecialist={referringSpecialist}
+            savedSpecialist={savedSpecialist}
+            savedCorrespondence={savedCorrespondence}
+            onRememberSend={onRememberSend}
+            onSaveReportToPractice={onSaveReportToPractice}
+            practiceLabel={practiceLabel}
+            practiceLinked={practiceLinked}
           />
         </div>
       </aside>
