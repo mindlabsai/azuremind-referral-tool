@@ -4,7 +4,7 @@ import { useState } from "react";
 import { cn } from "@/lib/utils";
 import type { AuditChecklistItem } from "@/lib/texlex-finalize-review/audit-checklist";
 import type { ReviewFinding, ReviewRun, ReviewSectionId } from "@/lib/texlex-finalize-review/types";
-import { engineApplyHint } from "@/lib/texlex-finalize-review/apply-minimal";
+import { engineApplyHint, placeReviewAlternative, suggestedFixText } from "@/lib/texlex-finalize-review/apply-minimal";
 import { TexlexSectionHeading } from "./TexlexSectionHeading";
 
 type Props = {
@@ -19,6 +19,8 @@ type Props = {
   finalPdfUnlocked: boolean;
   /** Shown only when a pass was produced by the previous phrase checks. */
   auditChecklist?: AuditChecklistItem[] | null;
+  /** Current draft text for a finding, so the suggestion can stay a small edit. */
+  sectionTextFor?: (sectionId: ReviewSectionId) => string;
 };
 
 const SECTION_LABEL: Record<ReviewSectionId, string> = {
@@ -64,6 +66,7 @@ export function TexlexFinalizeReviewPanel({
   onLocate,
   finalPdfUnlocked,
   auditChecklist,
+  sectionTextFor,
 }: Props) {
   const latest = runs.length ? runs[runs.length - 1]! : null;
   const universal = latest ? Boolean(latest.universalReviewV2) : true;
@@ -143,7 +146,16 @@ export function TexlexFinalizeReviewPanel({
         <div className="mt-8 space-y-8">
           {stillOpen.map((finding) => {
             const prepared = engineApplyHint(finding);
-            const suggestion = prepared?.replace?.trim() || finding.suggestedEdit?.trim() || "";
+            const section = sectionTextFor?.(finding.sectionId) ?? "";
+            const tight = section ? suggestedFixText(section, finding) : "";
+            const suggestion =
+              finding.kind === "observation_source" || !section
+                ? prepared?.replace?.trim() || finding.suggestedEdit?.trim() || ""
+                : tight;
+            const canApply =
+              finding.kind === "observation_source" || !section
+                ? Boolean(prepared)
+                : Boolean(tight) && placeReviewAlternative(section, finding) != null;
             return (
               <article key={finding.id} className="border-t border-[#2c455f] pt-5">
                 <p className="text-[15px] text-[#c5d4e4]">
@@ -169,7 +181,7 @@ export function TexlexFinalizeReviewPanel({
                   <p className="mt-3 text-[14px] text-[#f0c593]">That wording is not in the draft.</p>
                 ) : null}
                 <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2">
-                  {prepared ? (
+                  {canApply ? (
                     <button
                       type="button"
                       className={ACTION}

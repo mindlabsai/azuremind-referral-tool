@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { anthropic, MODELS } from "@/lib/anthropic-client";
 import { polishReportProse } from "@/lib/texlex-pdf-sanitize";
+import { criticRewriteIsOverkill } from "@/lib/voice/texlex-voice-critic";
 import {
   ADHD_FORMULATION_CRITIC_STYLE_GUIDANCE,
   ADHD_FORMULATION_SYSTEM_PROMPT,
@@ -238,8 +239,12 @@ export async function POST(req: NextRequest) {
 
     const pdfs = normalisePdfDocuments(body.collateralPdfDocuments);
     const lockBlock = formatClinicianLockBlock(body.clinicianLock);
+    const notes = typeof body.rawNotes === "string" ? body.rawNotes.trim().slice(0, 12000) : "";
     const promptText = [
       lockBlock,
+      notes
+        ? `RAW CLINICAL NOTES\nThese notes are the clinical record. Write from them. Do not invent beyond them and the clinician lock.\n\n${notes}`
+        : "",
       body.prompt,
       pdfs.length
         ? "Attached collateral PDFs may be quoted briefly for scores and form content that actually appear in them. Integrate those findings into the clinical reasoning once; do not walk through scale clusters. They must not override the clinician lock on Young DIVA-5, criterion counts, presentation, age, year level, or school. Do not invent teacher names or other identifiers not clearly present in the documents or notes."
@@ -290,8 +295,9 @@ export async function POST(req: NextRequest) {
         clientName: body.clientName ?? body.clinicianLock?.childName ?? "",
         rawNotes: body.rawNotes ?? "",
       });
-      finalText = critic.rewrittenContent || draft;
-      criticPassed = critic.criticPassed;
+      const rewritten = critic.rewrittenContent || draft;
+      finalText = criticRewriteIsOverkill(draft, rewritten) ? draft : rewritten;
+      criticPassed = critic.criticPassed && finalText !== draft;
       modelUsed = critic.criticPassed ? critic.modelUsed : (MODELS.SONNET as string);
     }
 

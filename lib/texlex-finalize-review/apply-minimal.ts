@@ -156,11 +156,6 @@ function flexWord(word: string): string {
   return escapeRegExp(normalized).replace(/'/g, "[\\u0027\\u2019]");
 }
 
-/** A truncated review quote plus a full rewritten paragraph, not a short name swap. */
-function isPassageRewrite(excerpt: string, replacement: string): boolean {
-  return excerpt.trim().length >= 80 && replacement.trim().length >= 160;
-}
-
 function openingPattern(excerpt: string, words: number): RegExp | null {
   const parts = excerpt.trim().split(/\s+/).filter(Boolean).slice(0, words);
   if (parts.length < 6) return null;
@@ -169,14 +164,6 @@ function openingPattern(excerpt: string, words: number): RegExp | null {
   } catch {
     return null;
   }
-}
-
-/** The excerpt is the opening of this section, allowing quote and spacing differences. */
-function sectionOpensWith(section: string, excerpt: string): boolean {
-  const head = foldMatch(excerpt).slice(0, 72);
-  if (head.length < 24) return false;
-  const at = foldMatch(section).indexOf(head);
-  return at >= 0 && at <= 80;
 }
 
 function wordSet(value: string): Set<string> {
@@ -191,18 +178,6 @@ function contentOverlap(section: string, replacement: string): number {
   let shared = 0;
   for (const word of left) if (right.has(word)) shared += 1;
   return shared / Math.min(left.size, right.size);
-}
-
-/**
- * The suggestion is a rewrite of this section, not a one-line swap.
- * Review quotes are often stitched with ellipses, so the quote itself is not in the draft.
- */
-function isSectionRewrite(section: string, replacement: string): boolean {
-  const base = section.trim();
-  const next = replacement.trim();
-  if (base.length < 200 || next.length < 400) return false;
-  if (next.length < Math.round(base.length * 0.7)) return false;
-  return contentOverlap(base, next) >= 0.45;
 }
 
 /** A quote joined with "..." still names a real span when each piece is in the section. */
@@ -261,21 +236,152 @@ export function replacementIsInflated(section: string, replacement: string): boo
   return attributionCount(next) - attributionCount(base) >= 2;
 }
 
+function splitSentences(text: string): string[] {
+  const parts = text.match(/[^.!?]+[.!?]+(?:\s|$)|[^.!?]+$/g) ?? [];
+  return parts.map((part) => part.trim()).filter((part) => part.length > 0);
+}
+
+/** The model returned the section again, not a one-line correction. */
+function looksLikeSectionRewrite(section: string, revised: string): boolean {
+  const base = section.trim();
+  const next = revised.trim();
+  if (base.length < 180 || next.length < 280) return false;
+  if (next.length < Math.round(base.length * 0.55)) return false;
+  return contentOverlap(base, next) >= 0.4;
+}
+
 /**
- * Write the Texlex alternative into a section.
- * A long rewrite whose quote opens the section replaces the whole section,
- * because review quotes are cut off mid-sentence and must not leave the old tail behind.
- * A swollen, repetitive rewrite is not written. A missing source label is one line on the existing text.
+ * When a suggestion restates the section, keep only the sentences that actually changed.
+ * A restyle of the whole section is not a fix.
  */
-export function placeReviewAlternative(section: string, finding: ReviewFinding): string | null {
+export function localSentenceEdit(
+  section: string,
+  revised: string
+): { find: string; replace: string } | null {
+  if (!looksLikeSectionRewrite(section, revised)) return null;
+  const left = splitSentences(section.trim());
+  const right = splitSentences(revised.trim());
+  if (left.length < 2 || right.length < 2) return null;
+
+  const rightFold = right.map((sentence) => foldMatch(sentence));
+  let cursor = 0;
+  const missing: number[] = [];
+  const anchors: { leftIndex: number; rightIndex: number }[] = [];
+  for (let i = 0; i < left.length; i++) {
+    const want = foldMatch(left[i]!);
+    let found = -1;
+    for (let j = cursor; j < rightFold.length; j++) {
+      if (rightFold[j] === want) {
+        found = j;
+        break;
+      }
+    }
+    if (found < 0) missing.push(i);
+    else {
+      anchors.push({ leftIndex: i, rightIndex: found });
+      cursor = found + 1;
+    }
+  }
+  if (missing.length === 0 || missing.length > 2) return null;
+  if (missing[missing.length - 1]! - missing[0]! !== missing.length - 1) return null;
+
+  const start = missing[0]!;
+  const end = missing[missing.length - 1]! + 1;
+  const prevAnchor = [...anchors].reverse().find((anchor) => anchor.leftIndex < start);
+  const nextAnchor = anchors.find((anchor) => anchor.leftIndex >= end);
+  const rightStart = prevAnchor ? prevAnchor.rightIndex + 1 : 0;
+  const rightEnd = nextAnchor ? nextAnchor.rightIndex : right.length;
+  const find = left.slice(start, end).join(" ").trim();
+  const replace = right.slice(rightStart, rightEnd).join(" ").trim();
+  if (!find || !replace || foldMatch(find) === foldMatch(replace)) return null;
+  if (replace.length > 420) return null;
+  if (replace.length > find.length + 160 && replace.length > Math.round(find.length * 1.45)) return null;
+  return { find, replace };
+}
+
+function sentenceContaining(section: string, excerpt: string): string | null {
+  const head = foldMatch(excerpt).slice(0, 64);
+  if (head.length < 18) return null;
+  const probe = head.slice(0, 48);
+  for (const sentence of splitSentences(section)) {
+    if (foldMatch(sentence).includes(probe)) return sentence;
+  }
+  return null;
+}
+
+/** The smallest change Use this fix is allowed to write. Full-section rewrites are dropped. */
+export function resolveReviewFix(section: string, finding: ReviewFinding): ReviewApplyHint | null {
   const hint = engineApplyHint(finding);
   if (!hint) return null;
   const replacement = hint.replace.trim();
   if (!replacement) return null;
+
+  if (hint.mode === "replace_opening_sentence") return { ...hint, replace: replacement };
+  if (hint.mode === "insert_paragraph") {
+    if (replacement.length > 420) return null;
+    return { ...hint, replace: replacement };
+  }
+
+  const local = localSentenceEdit(section, replacement);
+  if (local) return { mode: "replace_all_in_section", find: local.find, replace: local.replace };
+  if (looksLikeSectionRewrite(section, replacement)) return null;
+
+  if (replacement.length > 420) {
+    const excerpt = (hint.find || finding.evidenceExcerpt || "").trim();
+    const located = sentenceContaining(section, excerpt);
+    const shortFix = splitSentences(replacement).slice(0, 2).join(" ").trim();
+    if (
+      located &&
+      shortFix &&
+      shortFix.length <= 420 &&
+      shortFix.length <= located.length + 160 &&
+      foldMatch(located) !== foldMatch(shortFix)
+    ) {
+      return { mode: "replace_all_in_section", find: located, replace: shortFix };
+    }
+    return null;
+  }
+
+  return { ...hint, replace: replacement };
+}
+
+/** Text shown as the suggested fix. Empty when the only offer is a section rewrite. */
+export function suggestedFixText(section: string, finding: ReviewFinding): string {
   if (finding.kind === "observation_source") {
-    if (observationReframeIsRepetitive(section, replacement)) return null;
+    return finding.suggestedEdit?.trim() || engineApplyHint(finding)?.replace.trim() || "";
+  }
+  if (!section.trim()) {
+    const raw = (finding.suggestedEdit || engineApplyHint(finding)?.replace || "").trim();
+    const short = splitSentences(raw).slice(0, 2).join(" ").trim();
+    if (!short || MANUAL_INSTRUCTION.test(short) || short.length > 420) return "";
+    return short;
+  }
+  return resolveReviewFix(section, finding)?.replace.trim() ?? "";
+}
+
+/**
+ * Write the Texlex alternative into a section.
+ * A suggestion that restates the section is reduced to the sentences that changed.
+ * A restyle of the whole section is not written.
+ */
+export function placeReviewAlternative(section: string, finding: ReviewFinding): string | null {
+  if (!section.trim() && finding.kind !== "observation_source") {
+    const raw = (finding.suggestedEdit || engineApplyHint(finding)?.replace || "").trim();
+    const short = splitSentences(raw).slice(0, 2).join(" ").trim();
+    if (!short || MANUAL_INSTRUCTION.test(short) || short.length > 420) return null;
+    return short;
+  }
+  if (finding.kind === "observation_source") {
+    const hint = engineApplyHint(finding);
+    const replacement = hint?.replace.trim() ?? "";
+    if (!replacement || observationReframeIsRepetitive(section, replacement)) return null;
     return replacement;
   }
+
+  const hint = resolveReviewFix(section, finding);
+  if (!hint) return null;
+  const replacement = hint.replace.trim();
+  if (!replacement) return null;
   if (replacementIsInflated(section, replacement)) return null;
   if (foldMatch(section) === foldMatch(replacement)) return null;
 
@@ -290,10 +396,6 @@ export function placeReviewAlternative(section: string, finding: ReviewFinding):
     return next === section ? null : next;
   }
 
-  if (isPassageRewrite(excerpt, replacement) && sectionOpensWith(section, excerpt)) {
-    return replacement;
-  }
-
   const direct = applyReviewHintToText(section, {
     mode: "replace_all_in_section",
     find: excerpt,
@@ -305,19 +407,13 @@ export function placeReviewAlternative(section: string, finding: ReviewFinding):
   if (pattern) {
     const found = pattern.exec(section);
     if (found && found.index != null) {
-      if (isPassageRewrite(excerpt, replacement) && found.index <= 80) return replacement;
       const next = `${section.slice(0, found.index)}${replacement}${section.slice(found.index + found[0].length)}`;
       if (next !== section) return next;
     }
   }
 
-  if (isSectionRewrite(section, replacement)) return replacement;
-
   const span = ellipsisSpan(section, excerpt);
   if (!span) return null;
-  if (isPassageRewrite(excerpt, replacement) && span.end - span.start > section.trim().length * 0.6) {
-    return replacement;
-  }
   const spanned = `${section.slice(0, span.start)}${replacement}${section.slice(span.end)}`;
   return spanned === section ? null : spanned;
 }

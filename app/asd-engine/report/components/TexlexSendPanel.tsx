@@ -21,6 +21,7 @@ import {
   type ReferralDoctor,
 } from "@/lib/texlex-comms/letters";
 import { loadReferralDirectory, upsertReferralDoctor } from "@/lib/texlex-comms/referral-directory";
+import { createClient } from "@/lib/supabase/client";
 import { TEXLEX_SECTION_CONTENT_CLASS } from "../constants/texlexSectionSurface";
 import { downloadBlob } from "../pdf/utils";
 
@@ -293,11 +294,6 @@ export function TexlexSendPanel({
   };
 
   const downloadLetterPdf = async () => {
-    if (!unlocked) {
-      onScrollToFinalize?.();
-      setError("Clear Review, then send.");
-      return;
-    }
     setPreviewingLetter(true);
     setError(null);
     try {
@@ -315,11 +311,6 @@ export function TexlexSendPanel({
   };
 
   const handleSend = async () => {
-    if (!unlocked) {
-      onScrollToFinalize?.();
-      setError("Clear Review, then send.");
-      return;
-    }
     const toList = parseRecipientList(mailChoice === "specialist" ? specialistEmail : toByChoice[mailChoice]);
     const ccList = parseRecipientList(copiesByChoice[mailChoice].join(", ")).filter((email) => !toList.includes(email));
     if (!toList.length) {
@@ -333,32 +324,38 @@ export function TexlexSendPanel({
     const specialist = activeDoctor ? { ...activeDoctor, email: specialistAddress } : null;
     remember(specialist);
     if (specialist && specialistAddress && specialist.id !== REFERRER_ID) {
-      const saved = await upsertReferralDoctor(specialist);
-      setDirectory(saved);
+      void upsertReferralDoctor(specialist).then(setDirectory);
     }
     const lines: string[] = [];
-    let reportPdf: PdfAttachment | null = null;
-    try {
-      if (practiceLinked && onSaveReportToPractice) {
-        reportPdf = await buildReportPdfBase64();
-      }
-      const docTitle = letterDocumentTitle(letterKind);
-      const docSubtitle = letterDocumentSubtitle(letterKind, mergeFields.pathway ?? "asd");
-      const regarding = buildLetterRegardingLine(mergeFields);
-      const res = await fetch("/api/send-email", {
+    const docTitle = letterDocumentTitle(letterKind);
+    const docSubtitle = letterDocumentSubtitle(letterKind, mergeFields.pathway ?? "asd");
+    const regarding = buildLetterRegardingLine(mergeFields);
+    const payload = {
+      purpose: "correspondence" as const,
+      to: toList,
+      ...(ccList.length ? { cc: ccList } : {}),
+      subject,
+      html: buildLetterEmailHtml(letterKind, letterBody, mergeFields),
+      text: `${docTitle}\n${docSubtitle}\n\n${regarding}\n\n${letterBody}\n\nKind Regards,\n${mergeFields.assessor || "Vishal Maharaj"}\nAzure Mind`,
+      replyTo: "admin@azuremind.com.au",
+    };
+    const postLetter = () =>
+      fetch("/api/send-email", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          purpose: "correspondence",
-          to: toList,
-          ...(ccList.length ? { cc: ccList } : {}),
-          subject,
-          html: buildLetterEmailHtml(letterKind, letterBody, mergeFields),
-          text: `${docTitle}\n${docSubtitle}\n\n${regarding}\n\n${letterBody}\n\nKind Regards,\n${mergeFields.assessor || "Vishal Maharaj"}\nAzure Mind`,
-          replyTo: "admin@azuremind.com.au",
-        }),
+        credentials: "same-origin",
+        body: JSON.stringify(payload),
       });
-      const data = (await res.json()) as { success?: boolean; error?: string };
+    try {
+      let res = await postLetter();
+      if (res.status === 401) {
+        const refreshed = await createClient().auth.refreshSession();
+        if (refreshed.data.session) res = await postLetter();
+      }
+      const data = (await res.json().catch(() => ({}))) as { success?: boolean; error?: string };
+      if (res.status === 401) {
+        throw new Error("Sign in again, then send this letter.");
+      }
       if (!res.ok || !data.success) throw new Error(data.error || "Send failed");
       lines.push(
         ccList.length
@@ -367,16 +364,19 @@ export function TexlexSendPanel({
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Send failed");
+      setSending(false);
+      return;
     }
-    if (onSaveReportToPractice && reportPdf) {
+    if (practiceLinked && onSaveReportToPractice) {
       try {
+        const reportPdf = await buildReportPdfBase64();
         const saved = await onSaveReportToPractice(reportPdf);
         lines.push(saved.message);
-        if (!saved.ok) setError((current) => current || saved.message);
+        if (!saved.ok) setError(saved.message);
       } catch (e) {
         const message = e instanceof Error ? e.message : `${practiceLabel} did not take the file.`;
-        lines.push(message);
-        setError((current) => current || message);
+        lines.push(`Letter sent. ${message}`);
+        setError(`Letter sent. ${message}`);
       }
     } else if (!practiceLinked) {
       lines.push(`No ${practiceLabel} patient is linked, so the file was not saved there.`);
@@ -394,7 +394,7 @@ export function TexlexSendPanel({
 
       {!unlocked ? (
         <div className="rounded-lg border border-amber-300/80 bg-amber-50 px-4 py-3 text-[15px] text-amber-950">
-          Clear Review before sending.{" "}
+          Review still has required items. The letter can still be sent.{" "}
           {onScrollToFinalize ? (
             <button type="button" className="font-semibold underline" onClick={onScrollToFinalize}>
               Open Review
@@ -410,7 +410,6 @@ export function TexlexSendPanel({
             <button
               key={choice.id}
               type="button"
-              disabled={!unlocked}
               className={cn(
                 "rounded-lg border px-3 py-2 text-[14px] font-semibold",
                 mailChoice === choice.id
@@ -438,7 +437,6 @@ export function TexlexSendPanel({
         {mailChoice === "specialist" ? (
           <div className="space-y-2">
             <select
-              disabled={!unlocked}
               className={FIELD}
               value={adding ? "add" : selected?.id ?? ""}
               onChange={(event) => {
@@ -488,11 +486,11 @@ export function TexlexSendPanel({
                   });
                 }}
               >
-                <input required disabled={!unlocked} value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="Name" className={FIELD} />
-                <input disabled={!unlocked} value={newRole} onChange={(event) => setNewRole(event.target.value)} placeholder="Role" className={FIELD} />
-                <input disabled={!unlocked} value={newClinic} onChange={(event) => setNewClinic(event.target.value)} placeholder="Clinic" className={FIELD} />
-                <input disabled={!unlocked} value={newEmail} onChange={(event) => setNewEmail(event.target.value)} placeholder="Email" className={FIELD} />
-                <button type="submit" disabled={!unlocked} className="h-11 rounded-lg bg-[#075E63] text-[15px] font-semibold text-white">
+                <input required  value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="Name" className={FIELD} />
+                <input  value={newRole} onChange={(event) => setNewRole(event.target.value)} placeholder="Role" className={FIELD} />
+                <input  value={newClinic} onChange={(event) => setNewClinic(event.target.value)} placeholder="Clinic" className={FIELD} />
+                <input  value={newEmail} onChange={(event) => setNewEmail(event.target.value)} placeholder="Email" className={FIELD} />
+                <button type="submit"  className="h-11 rounded-lg bg-[#075E63] text-[15px] font-semibold text-white">
                   Save specialist
                 </button>
               </form>
@@ -503,7 +501,6 @@ export function TexlexSendPanel({
           <span className="text-[13px] font-semibold text-[#5A6B6C]">To</span>
           <input
             type="email"
-            disabled={!unlocked}
             className={FIELD}
             placeholder="Email"
             value={mailChoice === "specialist" ? specialistEmail : toByChoice[mailChoice]}
@@ -525,7 +522,6 @@ export function TexlexSendPanel({
             <input
               key={`${mailChoice}-cc-${index}`}
               type="email"
-              disabled={!unlocked}
               className={FIELD}
               placeholder={`Copy ${index + 1}`}
               value={email}
@@ -549,7 +545,6 @@ export function TexlexSendPanel({
         <h3 className="text-[15px] font-semibold text-[#075E63]">Letter</h3>
         <div className="space-y-3">
           <select
-            disabled={!unlocked}
             className={FIELD}
             value={letterKind}
             onChange={(event) => {
@@ -566,20 +561,19 @@ export function TexlexSendPanel({
           </select>
           <label className="block space-y-1 text-sm">
             <span className="text-[13px] text-[#5A6B6C]">Subject</span>
-            <input disabled={!unlocked} className={FIELD} value={subject} onChange={(event) => setSubject(event.target.value)} />
+            <input  className={FIELD} value={subject} onChange={(event) => setSubject(event.target.value)} />
           </label>
           <Textarea
             rows={10}
-            disabled={!unlocked}
             className="rounded-lg text-sm leading-relaxed"
             value={letterBody}
             onChange={(event) => setLetterBody(event.target.value)}
           />
           <div className="flex flex-wrap gap-2">
-            <Button type="button" size="sm" variant="ghost" disabled={!unlocked} onClick={() => writeLetter(letterKind)}>
+            <Button type="button" size="sm" variant="ghost"  onClick={() => writeLetter(letterKind)}>
               Reset letter
             </Button>
-            <Button type="button" size="sm" variant="outline" disabled={!unlocked || previewingLetter || sending} onClick={() => void downloadLetterPdf()}>
+            <Button type="button" size="sm" variant="outline" disabled={previewingLetter || sending} onClick={() => void downloadLetterPdf()}>
               {previewingLetter ? "Preparing…" : "Download letter"}
             </Button>
           </div>
@@ -590,7 +584,7 @@ export function TexlexSendPanel({
         <Button
           type="button"
           className="h-12 w-full rounded-lg bg-[#0E9F98] text-[16px] font-bold text-white hover:bg-[#075E63]"
-          disabled={!unlocked || sending}
+          disabled={sending}
           onClick={() => void handleSend()}
         >
           {sending ? "Sending…" : "Send letter"}

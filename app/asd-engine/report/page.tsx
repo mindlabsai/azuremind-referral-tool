@@ -5029,11 +5029,6 @@ export default function TexlexReportPage() {
         }}
         sendUnlocked={finalPdfUnlocked}
         onOpenSend={() => {
-          if (!finalPdfUnlocked) {
-            scrollToFinalizeReview();
-            if (!finalizeReviewRuns.length && !finalizeReviewing) void runFinalizeReview();
-            return;
-          }
           setSendDrawerOpen(true);
         }}
         onToggleToday={() => setTodayOpen((v) => !v)}
@@ -6486,6 +6481,35 @@ export default function TexlexReportPage() {
               onAccept={(id) => updateLatestFindingStatus(id, "accepted")}
               onReject={(id) => updateLatestFindingStatus(id, "rejected")}
               onApply={applyFinalizeFinding}
+              sectionTextFor={(sectionId) => {
+                switch (sectionId) {
+                  case "clinical-formulation":
+                    return clinicalFormulation;
+                  case "presenting-concerns":
+                    return presentingConcerns;
+                  case "functional-impact":
+                    return functionalImpactSummary;
+                  case "recommendations":
+                    return recommendations;
+                  case "collateral":
+                    return collateralSummary;
+                  case "limitations":
+                    return limitationsText;
+                  case "background-pregnancy-birth":
+                    return background.pregnancyBirth;
+                  case "background-early-development":
+                    return background.earlyDevelopment;
+                  case "background-educational-history":
+                    return background.educationalHistory;
+                  case "background-emotional-behavioural-sensory":
+                    return background.emotionalBehaviouralSensory;
+                  default: {
+                    const match = sectionId.match(/^criterion-(.+)$/);
+                    if (!match) return "";
+                    return criteria[match[1] as CriterionCode]?.indicators ?? "";
+                  }
+                }
+              }}
               onLocate={(finding) => {
                 const el = document.getElementById(finding.sectionId);
                 if (!el) return false;
