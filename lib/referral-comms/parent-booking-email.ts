@@ -1,6 +1,7 @@
 /**
  * Parent booking invitation emails — Azure Mind referral engine.
- * Mobile-first, teal brand, clickable fees → Cliniko bookings.
+ * One column, max 520px, full width on a phone and centred on a desktop inbox.
+ * Light turquoise, clickable fees → Cliniko bookings.
  * Pathways: ADHD / ASD / SLD assessments only (no consult routing).
  */
 
@@ -26,16 +27,17 @@ export type FeeOption = {
 };
 
 const BRAND = {
-  teal: "#0E9F98",
-  tealDeep: "#075E63",
-  tealDark: "#0A474A",
-  tealSoft: "#E8F6F5",
-  tealBorder: "#B7E1DE",
-  ink: "#1A3335",
-  muted: "#5A7274",
+  teal: "#2A8C99",
+  tealDeep: "#1A5C68",
+  tealDark: "#164852",
+  tealSoft: "#E7F5F6",
+  tealBorder: "#C5E4E7",
+  ink: "#1C3336",
+  muted: "#5A6E72",
   paper: "#FFFFFF",
-  wash: "#F3F8F8",
-  cta: "#0E9F98",
+  wash: "#F4F8F9",
+  cta: "#2A8C99",
+  header: "#D7F0F2",
 } as const;
 
 export const DEFAULT_CLINIKO_BOOKINGS =
@@ -143,6 +145,7 @@ function pathwayCopy(
 ): {
   subject: string;
   eyebrow: string;
+  pathwayLabel: string;
   strap: string;
   paragraphs: string[];
   selectHint: string;
@@ -154,17 +157,20 @@ function pathwayCopy(
   const assessment = `The first stage involves a comprehensive psychological assessment with <strong>Vishal Maharaj, Registered Psychologist</strong>, to better understand ${child.possessive} development, strengths, challenges and individual needs.`;
   const assist = `Our team will be happy to help you arrange ${child.possessive} initial appointment and to answer any questions you may have about the process.`;
   const closing = `We look forward to meeting you and ${child.meet}.`;
+  const heading = "Referral Received for Neurodevelopmental Assessment";
+  const partnershipStrap = "In partnership with Perth Paediatrics and Sage Clinic";
 
   if (pathway === "ADHD") {
     return {
-      subject: `${child.name === "your child" ? "Your child's" : child.possessive} referral — ADHD assessment`,
-      eyebrow: "ADHD assessment",
-      strap: "Psychologist, Paediatrician and Child Psychiatrist pathway",
+      subject: `Referral received — ${child.name === "your child" ? "your child's" : child.possessive} ADHD assessment`,
+      eyebrow: heading,
+      pathwayLabel: "ADHD",
+      strap: partnershipStrap,
       paragraphs: [
         opening,
-        "At Azure Mind, we work closely with a network of Paediatricians and Child Psychiatrists through a collaborative ADHD assessment pathway, helping families access coordinated assessment and care.",
+        "At Azure Mind, we work in partnership with Perth Paediatrics and Sage Clinic.",
         assessment,
-        "Following the assessment, Vishal Maharaj, Registered Psychologist, will prepare a detailed report outlining the findings and recommendations. Where the findings support a preliminary diagnosis of ADHD, we can then arrange a referral to one of our partner Paediatricians or Child Psychiatrists for further medical assessment and diagnostic review.",
+        "Following the assessment, Vishal Maharaj, Registered Psychologist, will prepare a detailed report outlining the findings and recommendations. On this pathway we report back only.",
         assist,
         closing,
       ],
@@ -173,24 +179,26 @@ function pathwayCopy(
   }
   if (pathway === "ASD") {
     return {
-      subject: `${child.name === "your child" ? "Your child's" : child.possessive} referral — Autism assessment`,
-      eyebrow: "Autism assessment",
-      strap: "Psychologist, Paediatrician and Child Psychiatrist pathway",
+      subject: `Referral received — ${child.name === "your child" ? "your child's" : child.possessive} ASD assessment`,
+      eyebrow: heading,
+      pathwayLabel: "ASD",
+      strap: partnershipStrap,
       paragraphs: [
         opening,
-        "At Azure Mind, we work closely with a network of Paediatricians and Child Psychiatrists through a collaborative Autism assessment pathway, helping families access coordinated assessment and care.",
+        "At Azure Mind, we work in partnership with Perth Paediatrics and Sage Clinic for a consensus-based Autism assessment.",
         assessment,
-        "Following the assessment, Vishal Maharaj, Registered Psychologist, will prepare a detailed report outlining the findings and recommendations. Where the findings support a diagnosis of Autism, we can then arrange a referral to one of our partner Paediatricians or Child Psychiatrists for further medical assessment and diagnostic review.",
+        "Following the assessment, Vishal Maharaj, Registered Psychologist, will prepare a detailed report outlining the findings and recommendations. The findings then go to consensus review with Perth Paediatrics.",
         assist,
         closing,
       ],
-      selectHint: "Select <strong>Autism</strong>, then your preferred appointment.",
+      selectHint: "Select <strong>ASD</strong>, then your preferred appointment.",
     };
   }
   return {
-    subject: `${child.name === "your child" ? "Your child's" : child.possessive} referral — learning assessment`,
-    eyebrow: "Specific Learning Disorder assessment",
-    strap: "Registered Psychologist assessment",
+    subject: `Referral received — ${child.name === "your child" ? "your child's" : child.possessive} SLD assessment`,
+    eyebrow: heading,
+    pathwayLabel: "SLD",
+    strap: partnershipStrap,
     paragraphs: [
       opening,
       "At Azure Mind, the Specific Learning Disorder assessment looks carefully at reading, written expression and mathematics, so the report can guide support at school and at home.",
@@ -199,7 +207,7 @@ function pathwayCopy(
       assist,
       closing,
     ],
-    selectHint: "Select <strong>Learning Assessment</strong>, then your preferred appointment.",
+    selectHint: "Select <strong>SLD</strong>, then your preferred appointment.",
   };
 }
 
@@ -257,19 +265,21 @@ export function buildParentBookingEmailHtml(fields: ParentBookingFields): string
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <meta name="color-scheme" content="light">
+<meta name="x-apple-disable-message-reformatting">
 <title>${escapeHtml(copy.subject)}</title>
 </head>
-<body style="margin:0;padding:0;background:${BRAND.wash};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:${BRAND.ink};">
+<body style="margin:0;padding:0;background:${BRAND.wash};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:${BRAND.ink};-webkit-text-size-adjust:100%;">
 <div style="display:none;max-height:0;overflow:hidden;mso-hide:all;font-size:1px;line-height:1px;color:${BRAND.wash};">${preheader}${"&nbsp;&zwnj;".repeat(12)}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${BRAND.wash};padding:20px 12px 36px;">
 <tr><td align="center">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;">
 
 <!-- Brand bar -->
-<tr><td style="background:linear-gradient(135deg,${BRAND.tealDeep} 0%,${BRAND.teal} 100%);border-radius:16px 16px 0 0;padding:22px 24px 18px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
-  <div style="font-family:inherit;font-size:13px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;color:rgba(255,255,255,0.78);">Azure Mind</div>
-  <div style="font-family:inherit;font-size:28px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;color:#fff;margin-top:8px;line-height:1.2;">${escapeHtml(copy.eyebrow)}</div>
-  <div style="font-family:inherit;font-size:15px;font-weight:500;color:rgba(255,255,255,0.82);margin-top:8px;line-height:1.4;">${escapeHtml(copy.strap)}</div>
+<tr><td style="background:${BRAND.header};border-radius:16px 16px 0 0;padding:22px 24px 18px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+  <div style="font-family:inherit;font-size:13px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;color:${BRAND.teal};">Azure Mind</div>
+  <div style="font-family:inherit;font-size:22px;font-weight:700;letter-spacing:-0.02em;color:${BRAND.tealDark};margin-top:8px;line-height:1.25;">${escapeHtml(copy.eyebrow)}</div>
+  <div style="font-family:inherit;font-size:18px;font-weight:700;letter-spacing:0.04em;color:${BRAND.teal};margin-top:10px;line-height:1.2;">${escapeHtml(copy.pathwayLabel)}</div>
+  <div style="font-family:inherit;font-size:15px;font-weight:500;color:${BRAND.tealDeep};margin-top:6px;line-height:1.4;">${escapeHtml(copy.strap)}</div>
 </td></tr>
 
 <!-- Body -->
@@ -286,7 +296,7 @@ export function buildParentBookingEmailHtml(fields: ParentBookingFields): string
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:22px 0 8px;">
     <tr><td align="center">
       <a href="${escapeHtml(bookingHref)}" target="_blank" rel="noopener noreferrer"
-        style="display:inline-block;background:${BRAND.cta};color:#ffffff;text-decoration:none;font-size:16px;font-weight:800;padding:16px 28px;border-radius:12px;letter-spacing:-0.2px;box-shadow:0 8px 20px rgba(14,159,152,0.28);">
+        style="display:block;background:${BRAND.cta};color:#ffffff;text-decoration:none;font-size:16px;font-weight:700;padding:16px 20px;border-radius:12px;letter-spacing:-0.2px;">
         Book online now
       </a>
     </td></tr>
@@ -324,8 +334,8 @@ export function buildParentBookingEmailHtml(fields: ParentBookingFields): string
 </td></tr>
 
 <!-- Footer -->
-<tr><td style="background:${BRAND.tealDark};border-radius:0 0 16px 16px;padding:16px 24px;">
-  <p style="margin:0;font-size:11px;line-height:1.55;color:rgba(255,255,255,0.65);">
+<tr><td style="background:${BRAND.header};border-radius:0 0 16px 16px;padding:16px 24px;">
+  <p style="margin:0;font-size:12px;line-height:1.55;color:${BRAND.muted};">
     Azure Mind Psychology · Perth, Western Australia<br>
     Fees shown are listed appointment fees for the psychology stage and may not be the total pathway cost.
   </p>
@@ -358,7 +368,13 @@ export function getParentBookingSms(fields: ParentBookingFields): string {
       : fields.assessmentType === "ASD"
         ? "an Autism assessment"
         : "a Specific Learning Disorder assessment";
-  return `${hello},\n\nWe're getting in touch following ${possessive} referral${fromDoctor}, shared with Azure Mind through Perth Paediatrics, for ${label} with Vishal Maharaj, Registered Psychologist.\n\nBook online:\n${booking}\n\nThe Azure Mind Team can help. Reply BOOK or call/text ${phone}.`;
+  const partnership =
+    fields.assessmentType === "ADHD"
+      ? " We work in partnership with Perth Paediatrics and Sage Clinic, and report back only."
+      : fields.assessmentType === "ASD"
+        ? " We work in partnership with Perth Paediatrics and Sage Clinic for a consensus-based Autism assessment."
+        : "";
+  return `${hello},\n\nWe're getting in touch following ${possessive} referral${fromDoctor}, shared with Azure Mind through Perth Paediatrics, for ${label} with Vishal Maharaj, Registered Psychologist.${partnership}\n\nBook online:\n${booking}\n\nReply BOOK or call/text ${phone}.`;
 }
 
 export function feeOptionsForPathway(pathway: ParentBookingPathway): FeeOption[] {
