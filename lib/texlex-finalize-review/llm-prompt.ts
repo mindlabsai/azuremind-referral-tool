@@ -79,7 +79,7 @@ Do not flag missing words, short paragraphs, or the absence of headings such as 
 Do not require a direct observation in every criterion.
 Do not require a reason for telehealth. Do not invent a reason, an observation, a score, a test, or a differential.
 Do not require Young DIVA-5, WIAT, or any named battery unless the draft says it was administered.
-When the fix uses only words and facts already in the draft or the demographics lock, suggestedEdit is the replacement passage. Keep the clinician's sentences and change only the words the finding requires. If a correct fix would need a new fact, set suggestedEdit to null.
+When the fix uses only words and facts already in the draft or the demographics lock, suggestedEdit is the one or two sentences that replace the flagged sentence. Do not return the rest of the section. Keep the clinician's wording and change only the words the finding requires. If a correct fix would need a new fact, set suggestedEdit to null.
 If nothing material is wrong, return {"findings":[]}.
 
 ${TEXLEX_NO_FABRICATION_RULE}

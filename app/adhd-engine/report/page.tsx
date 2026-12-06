@@ -2492,7 +2492,7 @@ export default function AdhdReportPage() {
       const current =
         finding.sectionId === "clinical-formulation" ? formulation : key ? (sectionTexts[key as SectionId] ?? "") : "";
       const next = placeReviewAlternative(current, finding);
-      if (!current || next == null) {
+      if (next == null) {
         setFinalizeReviewError("That alternative could not be placed in the section. The report text is unchanged.");
         return false;
       }
@@ -2928,11 +2928,6 @@ export default function AdhdReportPage() {
         }}
         sendUnlocked={finalPdfUnlocked}
         onOpenSend={() => {
-          if (!finalPdfUnlocked) {
-            scrollToFinalizeReview();
-            if (!finalizeReviewRuns.length && !finalizeReviewing) void runFinalizeReview();
-            return;
-          }
           setSendDrawerOpen(true);
         }}
         onGenerateAll={() => void generateAllSections()}
@@ -3795,6 +3790,13 @@ export default function AdhdReportPage() {
                 onAccept={(id) => updateLatestFindingStatus(id, "accepted")}
                 onReject={(id) => updateLatestFindingStatus(id, "rejected")}
                 onApply={applyFinalizeFinding}
+                sectionTextFor={(sectionId) =>
+                  sectionId === "clinical-formulation"
+                    ? formulation
+                    : sectionId === "collateral"
+                      ? (sectionTexts["collateral-summary"] ?? "")
+                      : (sectionTexts[sectionId as SectionId] ?? "")
+                }
                 onLocate={(finding) => {
                   const el = document.getElementById(finding.sectionId);
                   if (!el) return false;

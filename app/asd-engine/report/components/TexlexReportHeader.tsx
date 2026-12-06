@@ -373,11 +373,11 @@ export function TexlexReportHeader({
               <button
                 type="button"
                 className={ACTION_EMPHASIS}
-                disabled={pdfDownloading || !sendUnlocked}
+                disabled={pdfDownloading}
                 title={
                   sendUnlocked
-                    ? "Preview and send — PDF builds with the send"
-                    : "Clear Review blockers first"
+                    ? "Send the letter. The report file is saved after it goes."
+                    : "Review still has required items. The letter can still be sent."
                 }
                 onClick={onOpenSend}
               >

@@ -110,6 +110,7 @@ export async function POST(req: Request) {
     });
 
     if (result.error) {
+      console.error("RESEND SEND ERROR:", result.error.message);
       return Response.json({ success: false, error: result.error.message }, { status: 400 });
     }
 

@@ -32,6 +32,14 @@ export function isVoiceCriticEnabled(): boolean {
   return process.env.TEXLEX_VOICE_CRITIC_ENABLED !== "false";
 }
 
+/** A critic rewrite that grows the draft is a new section, so the draft stands. */
+export function criticRewriteIsOverkill(draft: string, rewritten: string): boolean {
+  const base = draft.trim();
+  const next = rewritten.trim();
+  if (!base || !next) return false;
+  return next.length > base.length + 220 && next.length > Math.round(base.length * 1.2);
+}
+
 export function internalApiOrigin(req: NextRequest): string {
   if (process.env.TEXLEX_INTERNAL_BASE_URL) return process.env.TEXLEX_INTERNAL_BASE_URL.replace(/\/$/, "");
   if (process.env.VERCEL_URL) return `https://${process.env.VERCEL_URL}`;
@@ -100,11 +108,14 @@ export async function runVoiceCriticPostStep(
 
   console.info(`[Texlex] ${logLabel} Pass 1 complete; invoking voice critic (Opus)…`);
   const critic = await invokeVoiceCritic(req, logLabel, sectionType, pass1Draft, caseContext);
-  if (critic.criticPassed && !critic.fallbackToDraft) {
+  if (critic.criticPassed && !critic.fallbackToDraft && !criticRewriteIsOverkill(pass1Draft, critic.rewrittenContent)) {
     finalContent = critic.rewrittenContent;
     criticApplied = true;
     model = VOICE_CRITIC_MODEL;
     console.info(`[Texlex] ${logLabel} voice critic applied successfully.`);
+  } else if (critic.criticPassed && !critic.fallbackToDraft && criticRewriteIsOverkill(pass1Draft, critic.rewrittenContent)) {
+    fallbackToDraft = true;
+    console.info(`[Texlex] ${logLabel} voice critic rewrite was longer than the draft, so the draft was kept.`);
   } else {
     fallbackToDraft = true;
     console.warn(

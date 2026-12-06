@@ -1,6 +1,6 @@
 import { anthropic, MODELS } from "@/lib/anthropic-client";
 import { TEXLEX_NO_FABRICATION_RULE } from "@/lib/prompts/factual-integrity";
-import { applyReviewHintToText, replacementIsInflated } from "./apply-minimal";
+import { applyReviewHintToText, replacementIsInflated, resolveReviewFix } from "./apply-minimal";
 import type { ReviewFinding, ReviewSectionInput } from "./types";
 
 const MAX_ALTERNATIVES = 12;
@@ -53,7 +53,16 @@ function attachRevisedText(
   const cap = Math.max(MAX_REVISED_CHARS, section.trim().length + 400);
   const revised = revisedText.trim().slice(0, cap);
   if (!revised) return finding;
-  if (finding.kind !== "observation_source" && replacementIsInflated(section, revised)) return finding;
+  if (finding.kind !== "observation_source") {
+    const resolved = resolveReviewFix(section, { ...finding, suggestedEdit: revised, applyHint: null });
+    if (!resolved || replacementIsInflated(section, resolved.replace)) return finding;
+    return {
+      ...finding,
+      suggestedEdit: resolved.replace,
+      applyHint: resolved,
+    };
+  }
+  if (replacementIsInflated(section, revised)) return finding;
   const excerpt = finding.evidenceExcerpt?.trim() ?? "";
   if (excerpt && excerptCanBeReplaced(section, excerpt)) {
     return {
@@ -117,7 +126,8 @@ export async function draftClinicalAlternatives(args: {
     max_tokens: 8000,
     system: `You prepare the smallest edit that resolves each flagged passage in a Texlex report.
 
-revisedText keeps the clinician's sentences, order, and wording. Change only the words the finding requires.
+revisedText is only the replacement for the flagged sentence or two. Do not return the rest of the section.
+Keep the clinician's wording. Change only the words the finding requires.
 Do not restyle the passage. Do not rewrite it into a new voice.
 Do not add "Parents report", "They describe", "On parent account", or any other attribution onto sentence after sentence.
 Do not lengthen the passage except for one short sentence when a gap has to be stated plainly.
