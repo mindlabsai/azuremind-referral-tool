@@ -32,7 +32,7 @@ export async function GET(req: Request) {
   const outcomes = [];
   for (const mailbox of mailboxes) {
     try {
-      const result = await recoverMissedMailboxMessages({ mailbox, maxResults: 40 });
+      const result = await recoverMissedMailboxMessages({ mailbox, maxResults: 100 });
       outcomes.push({ mailbox: mailbox.email_address, ok: true, ...result });
     } catch (error) {
       outcomes.push({

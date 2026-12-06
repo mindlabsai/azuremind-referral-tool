@@ -568,8 +568,10 @@ export default function ReferralInboxPage() {
             </div>
             <div style={{ color: "#8eabc4", fontSize: 12, marginTop: 4 }}>
               {(readiness?.mailboxes ?? [])
-                .map((m) => `${m.email}${m.watchExpiration ? ` · watch until ${formatWhen(m.watchExpiration)}` : ""}`)
+                .map((m) => `${m.email}${m.watchExpiration ? ` · watch until ${formatWhen(m.watchExpiration)}` : " · not watching"}`)
                 .join(" · ") || "No mailbox connected"}
+              {" "}
+              · Several referral files in one email each become a case.
             </div>
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
