@@ -28,25 +28,36 @@ export async function listHistoryMessageIds(args: {
   accessToken: string;
   startHistoryId: string;
 }): Promise<{ messageIds: string[]; latestHistoryId?: string }> {
-  const params = new URLSearchParams({
-    startHistoryId: args.startHistoryId,
-    historyTypes: "messageAdded",
-  });
-  const json = (await gmailFetch(
-    args.accessToken,
-    `users/me/history?${params.toString()}`
-  )) as {
-    history?: Array<{ messagesAdded?: Array<{ message?: { id?: string } }> }>;
-    historyId?: string;
-  };
   const ids = new Set<string>();
-  for (const row of json.history ?? []) {
-    for (const added of row.messagesAdded ?? []) {
-      const id = added.message?.id?.trim();
-      if (id) ids.add(id);
+  let pageToken: string | undefined;
+  let latestHistoryId: string | undefined;
+  // A bulk forward can be dozens of messages. Page until Gmail is finished, with a cap.
+  for (let page = 0; page < 10; page++) {
+    const params = new URLSearchParams({
+      startHistoryId: args.startHistoryId,
+      historyTypes: "messageAdded",
+      maxResults: "100",
+    });
+    if (pageToken) params.set("pageToken", pageToken);
+    const json = (await gmailFetch(
+      args.accessToken,
+      `users/me/history?${params.toString()}`
+    )) as {
+      history?: Array<{ messagesAdded?: Array<{ message?: { id?: string } }> }>;
+      historyId?: string;
+      nextPageToken?: string;
+    };
+    for (const row of json.history ?? []) {
+      for (const added of row.messagesAdded ?? []) {
+        const id = added.message?.id?.trim();
+        if (id) ids.add(id);
+      }
     }
+    if (json.historyId) latestHistoryId = json.historyId;
+    pageToken = json.nextPageToken;
+    if (!pageToken) break;
   }
-  return { messageIds: [...ids], latestHistoryId: json.historyId };
+  return { messageIds: [...ids], latestHistoryId };
 }
 
 export async function getGmailMessage(args: {
