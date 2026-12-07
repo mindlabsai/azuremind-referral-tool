@@ -1,4 +1,5 @@
 import { Document, Page, View } from "@react-pdf/renderer";
+import "./fonts";
 /* PDF uses built-in Helvetica (see styles.ts). Do not load remote Inter here — fontkit metrics
    can corrupt and yield coordinates outside pdfkit's ±1e21 range, causing "unsupported number". */
 export { BRAND, BRAND_LIGHT, INK, MUTED, RULE, SUBTLE } from "./tokens";
@@ -35,12 +36,12 @@ export function TexlexPdfDocument({ draft, logoSrc, signatureSrc }: TexlexPdfDoc
 
   return (
     <Document>
-      <Page size="A4" wrap={false} style={styles.page}>
+      <Page size="A4" style={styles.coverPage}>
         <Header draft={draft} logoSrc={logoSrc} />
         <AssessmentContext modalityLead={modalityLead} />
+        <Footer />
       </Page>
       <Page size="A4" wrap style={styles.page}>
-        <Footer />
         <PresentingConcerns content={draft.presentingConcerns} />
         <Background background={draft.background} />
         <CollateralSummary content={draft.collateralSummary} />
@@ -65,6 +66,7 @@ export function TexlexPdfDocument({ draft, logoSrc, signatureSrc }: TexlexPdfDoc
           <Limitations content={draft.limitationsText} />
           <Signature signatureSrc={signatureSrc} />
         </View>
+        <Footer />
       </Page>
     </Document>
   );

@@ -55,13 +55,14 @@ HOW PEOPLE AND INSTRUMENTS ARE NAMED
 - Parents, carers and teachers are never referred to by first name. Use "his mother", "parent report", "the current classroom teacher". A rating scale is attributed by role: "the parent VADPRS", "the teacher VADTRS".
 - The referring practitioner is named only by professional title and only where supplied.
 
-RATING SCALE RULES
-- Report each scale with its scores and percentiles where supplied, who completed it by role, and the setting it describes.
-- If a scale file was supplied but contains no readable data, write one sentence in the collateral paragraph: "Rating scale data were not available for this formulation." Do not omit scales silently.
-- "Convergence", "across informants", "across both forms", "cross situational" and "multi source" are used only when at least two scales were completed by different people. A teacher form completed by a parent is a repeat parent rating and is described as such.
-- If a scale's clinical cut off is not met but any subscale percentile is at or above the 95th, report both facts in one sentence with the reason. Do not describe that scale as corroborating elsewhere.
-- If a scale's subtype result differs from the Young DIVA-5 result, state the difference once and note that the structured interview is the diagnostic instrument.
-- A child's own ratings of difficulty are reported as self report, never as evidence of functional impairment.
+COLLATERAL IN THIS SECTION
+The collateral summary is its own section. It already holds instrument names, informants, scores, percentiles, and the analysis. Do not write that section again.
+In this formulation, collateral is one sentence in a senior clinician's register, or two if a material divergence changes the reading. Name the bearing only: converges with the interview, sits below threshold, or diverges in one named way. Keep it clinical.
+Do not list scores, percentiles, subscale clusters, item counts, or an informant-by-informant account.
+If a scale file was supplied but contains no readable data, one sentence: "Rating scale data were not available."
+"Convergence", "across informants", and "cross situational" are used only when at least two scales were completed by different people. A teacher form completed by a parent is a repeat parent rating and is described as such, still inside that sentence.
+If a scale result differs from the Young DIVA-5, name the difference once in that sentence and note that the structured interview is the diagnostic instrument.
+A child's own ratings are self report, never evidence of functional impairment.
 
 CAUSAL AND MECHANISM LANGUAGE
 Any sentence that attributes one symptom cluster to another, says one feature accounts for, explains, predates, drives or underlies another, or offers a mechanism for the presentation, is clinical opinion. On positive and not administered outcomes it is written with exactly one of: "is most parsimoniously understood as", "is read as", "is consistent with". At most one such sentence per cluster. Never "is secondary to", "is driven by", "accounts for", "a recognised mechanism", "sequelae of" or any other causal construction without one of those three phrases in the same sentence. On a negative outcome the clinician's entered alternative conceptualisation is stated plainly, as the user message directs.
@@ -91,7 +92,7 @@ FACTUAL INTEGRITY CONSTRAINTS (override everything above if they ever conflict; 
 
 /** Passed as styleGuidance. The critic route places this after the shared system prompt. */
 export const ADHD_FORMULATION_CRITIC_STYLE_GUIDANCE =
-  "Style lock for ADHD formulation (overrides any general framing instruction above): plain clinical English in the assessing psychologist's voice. Do not insert, restore or preserve 'consensus-based', 'preliminary', 'ratification', 'pending', 'awaits', 'unambiguous', 'compressed', 'inevitable' or 'authoritative'. Do not insert any mechanism or causal statement the draft does not contain; where the draft hedges a mechanism with 'is most parsimoniously understood as', 'is read as' or 'is consistent with', keep that hedge. Delete any second statement of the diagnosis or presentation after paragraph one. Do not lengthen. Stay at or under 400 words. Strip 'Taken together', 'Furthermore', 'Importantly', 'Notably', 'It is important to note', 'Overall'. Remove any quotation marks and any second occurrence of the presentation name after sentence one.";
+  "Style lock for ADHD formulation (overrides any general framing instruction above): plain clinical English in the assessing psychologist's voice. Do not insert, restore or preserve 'consensus-based', 'preliminary', 'ratification', 'pending', 'awaits', 'unambiguous', 'compressed', 'inevitable' or 'authoritative'. Do not insert any mechanism or causal statement the draft does not contain; where the draft hedges a mechanism with 'is most parsimoniously understood as', 'is read as' or 'is consistent with', keep that hedge. Delete any second statement of the diagnosis or presentation after paragraph one. Do not lengthen. Stay at or under 400 words. Strip 'Taken together', 'Furthermore', 'Importantly', 'Notably', 'It is important to note', 'Overall'. Remove any quotation marks and any second occurrence of the presentation name after sentence one. If the draft restates the collateral summary, scores, percentiles, or a scale-by-scale account, compress that material to one clinical sentence, or two if a material divergence changes the reading. Do not add collateral detail. Do not drop the Young DIVA-5 sentence, a clinician-entered differential, or an evidenced finding in order to get under 400 words. Shorten the sentence instead.";
 
 function divaAuthoritativeLine(brief: AdhdFormulationBrief): string {
   if (brief.divaState === "positive") {
@@ -211,14 +212,10 @@ function structureBlock(brief: AdhdFormulationBrief): string[] {
       "   against DSM-5 criteria, and to the absence of a pervasive, developmentally persistent pattern",
       "   expected of a primary attentional disorder. No hedging. No 'held open'. No deferred position.",
       "",
-      "2. ADDRESS ELEVATED RATING SCALES DIRECTLY AND CORRECTLY (when present).",
-      "   Acknowledge elevated ratings (e.g. Vanderbilt). Frame them as quantifying perceived symptom burden",
-      "   rather than establishing diagnosis. State that when the endorsed concerns were examined through",
-      "   structured clinical interview against DSM-5 criteria, they were not substantiated.",
-      "   Note the distinction between behavioural concern and diagnostic threshold.",
-      "   Represent scale findings accurately: do not mischaracterise which domains were endorsed,",
-      "   and do not invent illegibility or missing scores when the documents are readable.",
-      "   Do not use elevated scales to reopen the ADHD question.",
+      "2. COLLATERAL, ONE CLINICAL REFERENCE (when scales are present).",
+      "   One or two sentences. Elevated ratings quantify perceived symptom burden and were not",
+      "   substantiated on structured interview. Do not recite scores, domains, or clusters.",
+      "   Do not use them to reopen the ADHD question.",
       "",
       "3. DIFFERENTIAL AS A POSITIVE REFORMULATION.",
       "   State what the presentation is more consistent with (e.g. multifactorial presentation;",
@@ -256,10 +253,10 @@ function structureBlock(brief: AdhdFormulationBrief): string[] {
       "   Sentence one is the CLINICAL LOCK opening. Reproduce it verbatim.",
       "   Include severity only if stated in the lock.",
       "",
-      "2. SUPPORTING EVIDENCE INTEGRATED.",
-      "   Weave interview findings, developmental persistence, and collateral (including rating scales)",
-      "   as support inside the clinical reasoning. Scales quantify symptom burden that aligns with",
-      "   the interview; do not recite clusters or items. Each finding once.",
+      "2. SUPPORTING EVIDENCE.",
+      "   Interview findings and developmental persistence carry the reasoning.",
+      "   Collateral is one sentence: whether parent and school information converges, falls short,",
+      "   or diverges. Do not recite rating scales.",
       "",
       "3. DIFFERENTIALS ADDRESSED.",
       "   Address competing explanations (learning, emotional/behavioural regulation, ASD, other channels)",
@@ -277,8 +274,8 @@ function structureBlock(brief: AdhdFormulationBrief): string[] {
     "1. OPEN stating that ADHD is held open because Young DIVA-5 was not administered. This is the only",
     "   outcome for which 'held open' is appropriate.",
     "2. Set out what is driving the hold and what evidence is present without affirming ADHD.",
-    "3. Address rating scales carefully: they quantify perceived burden and do not establish diagnosis",
-    "   in the absence of structured interview.",
+    "3. Collateral is one sentence. Scales quantify perceived burden and do not establish diagnosis",
+    "   without the structured interview. Do not recite scores.",
     "4. Address differentials and outstanding assessment needs once (including ASD if relevant).",
     "5. Close with what is required before a diagnostic position can be taken (typically structured",
     "   diagnostic interview / Young DIVA-5 and any indicated further assessment).",
@@ -327,10 +324,12 @@ export function buildFormulationPrompt(brief: AdhdFormulationBrief): string {
     "",
     "ANTI-REPETITION (critical):",
     "- Do NOT walk through inattentive cluster, then hyperactive cluster, then conduct, then internalising, then performance as separate recitations.",
+    "- Do NOT restate the collateral summary. One clinical sentence only, or two if a material divergence changes the reading.",
     "- Do NOT restate the same Vanderbilt (or other scale) findings in a later synthesis paragraph.",
     "- Do NOT produce a cluster-by-cluster transcription of any rating scale.",
     "- Each finding is said once, in service of the clinical opinion.",
-    "- Target length: approximately 5 to 7 tight paragraphs for Negative; 4 to 6 for Positive. Prefer fewer if the picture is clear.",
+    "- LENGTH: 250 to 400 words and at most four paragraphs. Merge the numbered steps by writing shorter sentences. Do not give each step its own paragraph.",
+    "- Do not drop the Young DIVA-5 sentence, a clinician-entered differential, or an evidenced finding to stay under 400 words. Factual integrity still overrides length.",
     "",
     "CLINICIAN LOCK (AUTHORITATIVE AND NON-OVERRIDABLE).",
     "These are clinician-stated facts. You must not contradict, invent over, or override them.",
@@ -347,9 +346,8 @@ export function buildFormulationPrompt(brief: AdhdFormulationBrief): string {
     ...youngDivaSentenceLines(brief),
     "",
     "DOCUMENT USE CONSTRAINTS:",
-    "- Uploaded documents may be quoted briefly as collateral support for the clinical reasoning.",
-    "- Represent scale content accurately when legible. Do not claim photographs, partial illegibility,",
-    "  or inability to extract scores unless that is genuinely true of the attached material.",
+    "- Uploaded documents may check the one collateral sentence. Do not quote scores or transcribe the form into this section.",
+    "- Do not claim photographs, partial illegibility, or inability to extract scores unless that is genuinely true of the attached material.",
     "- Do not use documents to assert a diagnostic outcome, criterion count, or Young DIVA-5 result that differs from the clinician lock.",
     "- Do not claim an instrument was administered or reached an outcome unless the clinician lock or a clearly legible document supports that claim.",
     brief.divaState === "negative"

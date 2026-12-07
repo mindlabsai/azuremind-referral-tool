@@ -885,6 +885,10 @@ export default function AdhdReportPage() {
   const [clinikoIntakeResetKey, setClinikoIntakeResetKey] = useState(0);
 
   const [sectionTexts, setSectionTexts] = useState<Record<SectionId, string>>(emptySectionTexts);
+  const sectionTextsRef = useRef(sectionTexts);
+  useEffect(() => {
+    sectionTextsRef.current = sectionTexts;
+  }, [sectionTexts]);
   const [sectionGenerating, setSectionGenerating] =
     useState<Record<SectionId, boolean>>(emptySectionGenerating);
   /** Bumped on reset / patient switch so in-flight writers cannot land on a cleared report. */
@@ -1130,6 +1134,7 @@ export default function AdhdReportPage() {
       assessmentModality: modalityLabel(assessmentModality),
       dob: reportedDetails.dob,
       rawNotes,
+      pathway: "adhd" as const,
       collateralContent: [
         collateralPayload.collateralContent,
         formatOmittedCollateralNotice(collateralPayload.omittedCollateralDocuments),
@@ -1310,27 +1315,41 @@ export default function AdhdReportPage() {
       });
 
       let started = false;
+      let written = "";
+      let landed = false;
       try {
         await streamSse(
           route,
           body,
           (delta) => {
+            const next = started ? written + delta : delta;
             const wrote = live(() => {
               setSectionTexts((prev) => ({
                 ...prev,
                 [sectionId]: started ? prev[sectionId] + delta : delta,
               }));
             });
-            if (wrote) started = true;
+            if (wrote) {
+              written = next;
+              started = true;
+              landed = true;
+            }
           },
           signal,
           (finalText) => {
             const wrote = live(() => {
               setSectionTexts((prev) => ({ ...prev, [sectionId]: finalText }));
             });
-            if (wrote) started = true;
+            if (wrote) {
+              written = finalText;
+              started = true;
+              landed = true;
+            }
           }
         );
+        if (landed && written.trim()) {
+          sectionTextsRef.current = { ...sectionTextsRef.current, [sectionId]: written };
+        }
         return null;
       } catch (err) {
         if (signal.aborted) return null;
@@ -1437,6 +1456,7 @@ export default function AdhdReportPage() {
   );
 
   const generateFormulation = useCallback(async (): Promise<string | null> => {
+    const collateralSummary = sectionTextsRef.current["collateral-summary"] ?? "";
     scrollReportSectionIntoView("formulation");
     const detailsNote = publishReportedClientDetails();
     const docs = await ensureCollateralDocsForGenerate();
@@ -1465,6 +1485,7 @@ export default function AdhdReportPage() {
           clientName: reportedDetails.clientName,
           rawNotes,
           clinicianLock,
+          collateralSummary,
           ...formulationCollateral,
         }),
         signal,

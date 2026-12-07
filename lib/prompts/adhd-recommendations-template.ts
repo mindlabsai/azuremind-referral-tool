@@ -55,7 +55,7 @@ NUMBERED PROSE PARAGRAPHS, not bulleted lists. Each recommendation is a complete
 
 # LENGTH
 
-300-500 words when the notes support that density. Specific, not generic. End on the final numbered recommendation only. No title, preamble, or prose coda.
+300 to 500 words. Each numbered item is one or two sentences, not its own essay. Keep every evidenced item, including the instrument, the condition, and the named person from the notes. Cut padding. Do not drop an item, and do not replace a specific recommendation with a generic one, in order to stay under 500 words. End on the final numbered recommendation only. No title, preamble, or prose coda.
 
 # EVIDENCE RECENCY AND STAKEHOLDERS (MANDATORY)
 
@@ -113,5 +113,5 @@ ${REFERRER_TYPE_HONESTY}
 
 # WRITE THE RECOMMENDATIONS SECTION NOW
 
-Numbered prose paragraphs. No bullets. End on the final numbered recommendation only with no prose coda.`;
+Numbered prose paragraphs. No bullets. Each item is one or two sentences and still names the instrument, condition, and person from the notes. Do not drop an evidenced item to stay under 500 words. End on the final numbered recommendation only with no prose coda.`;
 }

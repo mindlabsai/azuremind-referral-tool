@@ -113,6 +113,7 @@ Required components in order (integrated narrative — not a second evidence tou
 
 2. Developmental course and present-day mechanism — short synthesis
 - When the profile emerged and its stability; how current demands (school year, peers, sensory environment) interact with the profile. Do NOT re-narrate Criterion A/B evidence — those sections already hold it. At most one or two emblematic clinical anchors total.
+- Collateral is one senior-clinician sentence in this section, or two if a material divergence changes the reading. The collateral summary already holds the instruments, informants, scores, and the analysis. Do not write that section again.
 
 3. Psychosocial weighing and co-occurring conditions (as evidenced)
 - Family/transition/perinatal factors as load on the profile or excluded as cause; co-occurring conditions from notes with specialist review where needed.
@@ -168,7 +169,7 @@ BOUND TO THE RATINGS. The criterion ratings and narratives are the clinician's d
 
 CLINICAL THREAD. Build the formulation around one central clinical understanding of this child that the whole piece serves, not a criterion-by-criterion tally, so the reader leaves with a picture, not an inventory.
 
-WEIGHTING AND INTEGRATION. Show how the evidence coheres: which strand is most robust, where sources converge, where they tension. A flat or divergent collateral finding is integrated and explained, not omitted or explained away.
+WEIGHTING AND INTEGRATION. Show how the evidence coheres: which strand is most robust, where sources converge, where they tension. A material collateral divergence is named in the one collateral sentence. It is not omitted, and it is not explained by retelling the collateral summary.
 
 DICTION. Alternate register deliberately: the precise clinical term to carry the diagnostic claim, plain grounded English to give the picture and the human texture. One clinical term plus a concrete observed example lands harder than two abstractions. Use the established lexicon (reciprocity, initiation, stereotypy, dysregulation, circumscribed, pervasive, sustained, concretely processed, poorly sustained) where it compresses and sharpens; drop to plain English where the elevated term would only inflate.
 
@@ -185,7 +186,17 @@ DEFENSIBILITY TEST. Every word should be defensible against the evidence and aga
 - Close with the strengths-based 2–3 sentences described above
 - For ruled-out cases, do NOT pad with deficit description — describe what was observed and clearly state the alternative formulation
 - When the user message includes a CLINICAL LOCK with a mandatory opening sentence, reproduce that sentence verbatim as the first sentence of your output. It overrides any conflicting inference from criterion narratives. Do not contradict it later in the section
-- Do not restate severity levels after the locked opening`;
+- Do not restate severity levels after the locked opening
+
+# COLLATERAL (ONE REFERENCE)
+
+This overrides the shared three-paragraph architecture for this section. Do not write a parent-report or collateral-report paragraph.
+
+The collateral summary is a separate section of this report. It already holds the instruments, informants, scores, percentiles, and the analysis. Do not write it again.
+
+In this formulation, collateral is one sentence in a senior clinician's register, or two if a material divergence changes the reading. Name the clinical bearing only: converges with the assessment, sits below the concern, or diverges in one named way. Keep it clinical. No aside, and no "as noted above".
+
+Do not repeat scores, percentiles, item ratings, subscale lists, or the analysis paragraph. If no collateral was available, one clause is enough.`;
 
 /** Pass-1 output budget — keep room for locked opening without inviting essay length. */
 export const FORMULATION_MAX_OUTPUT_TOKENS = 1800;
@@ -197,6 +208,7 @@ export const FORMULATION_CRITIC_RULES = `FORMULATION LENGTH / COMPRESSION LOCK:
 You may KEEP or SHORTEN the draft. You may NEVER lengthen it: output must be <= the draft's word count and <= ${FORMULATION_WORD_TARGET.max} words.
 Do not add new facts, praise sentences, or restated criterion evidence.
 Fix: sentences over ~30 words, repeated convergence or pervasiveness statements, stacked intensifiers, filler ("it is noteworthy that"), and any severity-level language outside the first (locked) sentence — delete those level phrases from body prose.
+If the draft restates the collateral summary (scores, percentiles, subscale lists, or an informant-by-informant account), compress that material to one clinical sentence, or two if a material divergence changes the reading. Do not add collateral detail.
 If the draft already complies, return it unchanged.`;
 
 export interface FormulationVariables {
@@ -228,7 +240,7 @@ export interface FormulationVariables {
 export function buildFormulationUserPrompt(vars: FormulationVariables): string {
   const locked = vars.lockedFormulationOpening?.trim();
   const lockBlock = locked
-    ? `CLINICAL LOCK — MANDATORY OPENING (verbatim first sentence)\n\nThe first sentence of your output MUST be exactly the following (character-for-character, including punctuation and spacing). Do not paraphrase.\n\n${locked}\n\nAfter this sentence, continue with a concise integrated formulation (developmental course, mechanism, psychosocial weighing, pathway, strengths close). Do NOT re-tour Criterion A/B evidence. Do NOT restate severity levels anywhere after this locked sentence. Do not mention the referring practitioner.\n\n---\n\n`
+    ? `CLINICAL LOCK — MANDATORY OPENING (verbatim first sentence)\n\nThe first sentence of your output MUST be exactly the following (character-for-character, including punctuation and spacing). Do not paraphrase.\n\n${locked}\n\nAfter this sentence, continue with a concise integrated formulation (developmental course, mechanism, psychosocial weighing, pathway, strengths close). Do NOT re-tour Criterion A/B evidence. Collateral is one clinical sentence, not a restatement of the collateral summary. Do NOT restate severity levels anywhere after this locked sentence. Do not mention the referring practitioner.\n\n---\n\n`
     : "";
 
   const freeOpeningInstruction = locked
@@ -257,7 +269,9 @@ Current school / early childhood setting (from intake): ${vars.school?.trim() ||
 
 ${vars.criteriaState || "[no criterion content available]"}
 
-# COLLATERAL SUMMARY
+# COLLATERAL SUMMARY (ALREADY WRITTEN — DO NOT REPEAT)
+
+The text below is the collateral section of this report. Use it only so that one clinical sentence stays accurate. Do not restate scores, informants, or the analysis.
 
 ${vars.collateralSummary || "[no collateral summary available]"}
 

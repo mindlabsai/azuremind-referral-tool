@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { anthropic, MODELS } from "@/lib/anthropic-client";
+import { adhdNarrativeLength, isAdhdPathway } from "@/lib/prompts/adhd-length";
 import {
   PRESENTING_CONCERNS_SYSTEM_PROMPT,
   buildPresentingConcernsUserPrompt,
@@ -11,7 +12,7 @@ export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json()) as PresentingConcernsVariables;
+    const body = (await req.json()) as PresentingConcernsVariables & { pathway?: string };
 
     if (!body.rawNotes || body.rawNotes.trim().length < 20) {
       return new Response(
@@ -27,11 +28,14 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const userPrompt = buildPresentingConcernsUserPrompt(body);
+    const adhd = isAdhdPathway(body) ? adhdNarrativeLength("presenting") : null;
+    const userPrompt = adhd
+      ? `${buildPresentingConcernsUserPrompt(body)}\n\n${adhd.text}`
+      : buildPresentingConcernsUserPrompt(body);
 
     const stream = await anthropic.messages.create({
       model: MODELS.OPUS,
-      max_tokens: 2048,
+      max_tokens: adhd?.tokens ?? 2048,
       stream: true,
       system: [
         {

@@ -9,7 +9,7 @@ import { createTexlexStreamResponseWithVoiceCritic } from "@/lib/voice/texlex-st
 export const runtime = "nodejs";
 export const maxDuration = 120;
 
-const ADHD_RECOMMENDATIONS_MAX_OUTPUT_TOKENS = 4096;
+const ADHD_RECOMMENDATIONS_MAX_OUTPUT_TOKENS = 1100;
 
 type AdhdRecommendationsRequestBody = AdhdRecommendationsVariables & {
   patientDetails?: Record<string, unknown>;

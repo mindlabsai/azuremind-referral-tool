@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { createCollateralSummaryStreamResponse } from "@/lib/collateral/collateral-summary-stream";
 import type { CollateralPdfDocumentInput } from "@/lib/collateral/collateral-pdf-message";
+import { adhdNarrativeLength, isAdhdPathway } from "@/lib/prompts/adhd-length";
 import {
   COLLATERAL_SUMMARY_SYSTEM_PROMPT,
   buildCollateralSummaryUserPrompt,
@@ -21,6 +22,7 @@ type CollateralPdfDocumentBody = {
 };
 
 type CollateralSummaryRequestBody = CollateralSummaryVariables & {
+  pathway?: string;
   patientDetails?: Record<string, unknown>;
   ratingsAssigned?: Record<string, unknown>;
   collateralPdfDocuments?: CollateralPdfDocumentBody[];
@@ -127,7 +129,10 @@ export async function POST(req: NextRequest) {
       diagnosticConclusion: conclusion,
     };
 
-    const userPromptText = buildCollateralSummaryUserPrompt(vars);
+    const adhd = isAdhdPathway(body) ? adhdNarrativeLength("collateral") : null;
+    const userPromptText = adhd
+      ? `${buildCollateralSummaryUserPrompt(vars)}\n\n${adhd.text}`
+      : buildCollateralSummaryUserPrompt(vars);
     const patientDetails =
       body.patientDetails && typeof body.patientDetails === "object" ? body.patientDetails : {};
     const ratingsAssigned =
@@ -156,7 +161,7 @@ export async function POST(req: NextRequest) {
         diagnosticConclusion: conclusion,
         ratingsAssigned,
       },
-      maxTokens: COLLATERAL_SUMMARY_MAX_OUTPUT_TOKENS,
+      maxTokens: adhd?.tokens ?? COLLATERAL_SUMMARY_MAX_OUTPUT_TOKENS,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";

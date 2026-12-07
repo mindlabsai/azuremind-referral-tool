@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
@@ -104,6 +104,16 @@ function doctorEmail(doctor: ReferralDoctor | undefined): string {
   return doctor?.email?.trim() ?? "";
 }
 
+/** Referring practitioners use a stand-in id. Store them by name so the address comes back. */
+function storedDoctorId(doctor: ReferralDoctor): string {
+  if (doctor.id && doctor.id !== REFERRER_ID) return doctor.id;
+  const slug = doctor.name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+  return slug ? `doctor-${slug}` : "";
+}
+
 export function TexlexSendPanel({
   unlocked,
   mergeFields,
@@ -171,26 +181,40 @@ export function TexlexSendPanel({
 
   useEffect(() => {
     if (addressesTouched) return;
+    const referrerName = referringSpecialist?.name?.trim().toLowerCase() ?? "";
+    const savedReferrer = directory.find(
+      (doctor) => referrerName && doctor.name.trim().toLowerCase() === referrerName && doctor.email.trim()
+    );
     setToByChoice((current) => ({
       ...current,
-      parent: recipientBuckets.parentEmails[0] ?? current.parent,
-      referrer: referringSpecialist?.email?.trim() || current.referrer,
+      parent: recipientBuckets.parentEmails[0] || current.parent,
+      referrer: referringSpecialist?.email?.trim() || savedReferrer?.email || current.referrer,
       specialist: savedSpecialist?.email?.trim() || current.specialist,
     }));
-  }, [addressesTouched, recipientBuckets.parentEmails, referringSpecialist?.email, savedSpecialist?.email]);
+  }, [
+    addressesTouched,
+    directory,
+    recipientBuckets.parentEmails,
+    referringSpecialist?.email,
+    referringSpecialist?.name,
+    savedSpecialist?.email,
+  ]);
 
   const referrerOption = useMemo<ReferralDoctor | null>(() => {
     const name = referringSpecialist?.name?.trim() ?? "";
     const email = referringSpecialist?.email?.trim() ?? "";
     if (!name && !email) return null;
+    const saved = directory.find(
+      (doctor) => doctor.name.trim().toLowerCase() === name.toLowerCase() && doctor.email.trim()
+    );
     return {
       id: REFERRER_ID,
-      name: name || "Referring practitioner",
-      role: referringSpecialist?.role?.trim() ?? "",
-      clinic: "",
-      email,
+      name: name || saved?.name || "Referring practitioner",
+      role: referringSpecialist?.role?.trim() || saved?.role || "",
+      clinic: saved?.clinic ?? "",
+      email: email || saved?.email || "",
     };
-  }, [referringSpecialist]);
+  }, [directory, referringSpecialist]);
 
   const roster = useMemo(() => {
     const savedById = new Map(directory.map((doctor) => [doctor.id, doctor]));
@@ -215,15 +239,28 @@ export function TexlexSendPanel({
   }, [directory, referrerOption, savedSpecialist]);
 
   const selected = roster.find((doctor) => doctor.id === specialistId) ?? roster[0] ?? null;
+  const selectedId = selected?.id ?? "";
+  const selectedSavedEmail = doctorEmail(selected);
+  const appliedDoctorId = useRef("");
 
   useEffect(() => {
-    if (!selected) return;
-    const email = doctorEmail(selected);
-    setSpecialistEmail(email);
-    if (email) {
-      setToByChoice((current) => ({ ...current, specialist: email }));
+    if (!selectedId) return;
+    if (appliedDoctorId.current !== selectedId) {
+      appliedDoctorId.current = selectedId;
+      setSpecialistEmail(selectedSavedEmail);
+      if (selectedSavedEmail) {
+        setToByChoice((current) => ({ ...current, specialist: selectedSavedEmail }));
+      }
+      return;
     }
-  }, [selected]);
+    setSpecialistEmail((current) => (current.trim() ? current : selectedSavedEmail));
+    if (selectedSavedEmail) {
+      setToByChoice((current) => ({
+        ...current,
+        specialist: current.specialist.trim() || selectedSavedEmail,
+      }));
+    }
+  }, [selectedId, selectedSavedEmail]);
 
   const activeDoctor = useMemo<ReferralDoctor | null>(() => {
     if (!selected) return null;
@@ -288,8 +325,10 @@ export function TexlexSendPanel({
     const email = parseRecipientList(specialistEmail)[0] ?? "";
     const next = { ...activeDoctor, email };
     remember(next);
-    if (!email || next.id === REFERRER_ID) return;
-    const saved = await upsertReferralDoctor(next);
+    if (!email) return;
+    const id = storedDoctorId(next);
+    if (!id) return;
+    const saved = await upsertReferralDoctor({ ...next, id });
     setDirectory(saved);
   };
 
@@ -311,10 +350,20 @@ export function TexlexSendPanel({
   };
 
   const handleSend = async () => {
-    const toList = parseRecipientList(mailChoice === "specialist" ? specialistEmail : toByChoice[mailChoice]);
-    const ccList = parseRecipientList(copiesByChoice[mailChoice].join(", ")).filter((email) => !toList.includes(email));
+    const chosen = parseRecipientList(mailChoice === "specialist" ? specialistEmail : toByChoice[mailChoice]);
+    const parentList = parseRecipientList(
+      [toByChoice.parent, ...recipientBuckets.parentEmails, copiesByChoice.parent[0] ?? ""].join(", ")
+    );
+    const toList = chosen.length ? chosen : mailChoice === "parent" ? parentList : [];
+    const ccList = parseRecipientList([...copiesByChoice[mailChoice], ...parentList].join(", ")).filter(
+      (email) => !toList.includes(email)
+    );
     if (!toList.length) {
-      setError(`Add the ${MAIL_CHOICES.find((item) => item.id === mailChoice)?.label.toLowerCase()} email.`);
+      setError(
+        mailChoice === "parent"
+          ? "Add the parent email."
+          : `Add the ${MAIL_CHOICES.find((item) => item.id === mailChoice)?.label.toLowerCase()} email. The parent addresses stay on the copy line.`
+      );
       return;
     }
     setSending(true);
@@ -323,8 +372,21 @@ export function TexlexSendPanel({
     const specialistAddress = parseRecipientList(specialistEmail)[0] ?? "";
     const specialist = activeDoctor ? { ...activeDoctor, email: specialistAddress } : null;
     remember(specialist);
-    if (specialist && specialistAddress && specialist.id !== REFERRER_ID) {
-      void upsertReferralDoctor(specialist).then(setDirectory);
+    if (specialist && specialistAddress) {
+      const id = storedDoctorId(specialist);
+      if (id) void upsertReferralDoctor({ ...specialist, id }).then(setDirectory);
+    }
+    let reportPdf: PdfAttachment;
+    try {
+      reportPdf = await buildReportPdfBase64();
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? `${e.message} The letter was not sent.`
+          : "Could not build the report file, so the letter was not sent."
+      );
+      setSending(false);
+      return;
     }
     const lines: string[] = [];
     const docTitle = letterDocumentTitle(letterKind);
@@ -336,8 +398,15 @@ export function TexlexSendPanel({
       ...(ccList.length ? { cc: ccList } : {}),
       subject,
       html: buildLetterEmailHtml(letterKind, letterBody, mergeFields),
-      text: `${docTitle}\n${docSubtitle}\n\n${regarding}\n\n${letterBody}\n\nKind Regards,\n${mergeFields.assessor || "Vishal Maharaj"}\nAzure Mind`,
+      text: `${docTitle}\n${docSubtitle}\n\n${regarding}\n\n${letterBody}\n\nThe assessment report is attached.\n\nKind Regards,\n${mergeFields.assessor || "Vishal Maharaj"}\nAzure Mind`,
       replyTo: "admin@azuremind.com.au",
+      attachments: [
+        {
+          filename: reportPdf.filename,
+          contentBase64: reportPdf.contentBase64,
+          contentType: "application/pdf",
+        },
+      ],
     };
     const postLetter = () =>
       fetch("/api/send-email", {
@@ -359,8 +428,8 @@ export function TexlexSendPanel({
       if (!res.ok || !data.success) throw new Error(data.error || "Send failed");
       lines.push(
         ccList.length
-          ? `Letter sent to ${toList.join(", ")}. Copied ${ccList.join(", ")}.`
-          : `Letter sent to ${toList.join(", ")}.`
+          ? `Letter sent to ${toList.join(", ")} with the report attached. Copied ${ccList.join(", ")}.`
+          : `Letter sent to ${toList.join(", ")} with the report attached.`
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Send failed");
@@ -369,7 +438,6 @@ export function TexlexSendPanel({
     }
     if (practiceLinked && onSaveReportToPractice) {
       try {
-        const reportPdf = await buildReportPdfBase64();
         const saved = await onSaveReportToPractice(reportPdf);
         lines.push(saved.message);
         if (!saved.ok) setError(saved.message);
@@ -388,8 +456,8 @@ export function TexlexSendPanel({
   const body = (
     <div className={cn("space-y-6", !embedded && TEXLEX_SECTION_CONTENT_CLASS)}>
       <p className="text-[15px] leading-relaxed text-[#3d4a4a]">
-        The letter is the email. Nothing is attached.
-        {practiceLinked ? ` The report file is still saved to ${practiceLabel}.` : ""}
+        The letter is the email, and the report PDF is attached.
+        {practiceLinked ? ` The same file is saved to ${practiceLabel}.` : ""}
       </p>
 
       {!unlocked ? (

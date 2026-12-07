@@ -41,9 +41,9 @@ function MetadataStrip({
   if (!items.length) return null;
 
   return (
-    <View style={styles.metadataStrip}>
+    <View style={[styles.metadataStrip, { marginBottom: 8 }]}>
       {items.map((item) => (
-        <View key={item.label} style={[styles.metadataItem, { marginRight: 16, marginBottom: 8 }]}>
+        <View key={item.label} style={[styles.metadataItem, { marginRight: 16, marginBottom: 4 }]}>
           <Text style={styles.metadataLabel}>{item.label}</Text>
           <Text style={styles.metadataValue}>{item.value}</Text>
         </View>
@@ -87,12 +87,12 @@ export function AdhdHeader({ draft, logoSrc }: { draft: AdhdPdfDraft; logoSrc: s
         <Text style={styles.confidentialMark}>{TEXLEX_HEADER.confidential}</Text>
       </View>
 
-      <View style={styles.titleBlock}>
+      <View style={[styles.titleBlock, { marginBottom: 8 }]}>
         <Text style={styles.documentTitle}>{TEXLEX_HEADER.reportType}</Text>
         <Text style={styles.documentSubtitle}>{ADHD_PATHWAY}</Text>
       </View>
 
-      <HorizontalRule />
+      <HorizontalRule spacing={12} />
 
       <View style={styles.identityRow}>
         <View style={[styles.identityColumn, { marginRight: 24 }]}>
@@ -100,10 +100,10 @@ export function AdhdHeader({ draft, logoSrc }: { draft: AdhdPdfDraft; logoSrc: s
           <View style={styles.fieldStack}>
             <Text style={styles.fieldValue}>{clientName}</Text>
           </View>
-          <FieldStack label="Date of birth" value={formatDobWithAge(patientDetails.dob)} />
-          {parents ? <FieldStack label="Parents" value={parents} /> : null}
-          {address !== "Not provided" ? <FieldStack label="Address" value={address} /> : null}
-          {phone ? <FieldStack label="Phone" value={phone} /> : null}
+          <FieldStack compact label="Date of birth" value={formatDobWithAge(patientDetails.dob)} />
+          {parents ? <FieldStack compact label="Parents" value={parents} /> : null}
+          {address !== "Not provided" ? <FieldStack compact label="Address" value={address} /> : null}
+          {phone ? <FieldStack compact label="Phone" value={phone} /> : null}
         </View>
 
         <View style={styles.identityColumn}>
@@ -111,18 +111,18 @@ export function AdhdHeader({ draft, logoSrc }: { draft: AdhdPdfDraft; logoSrc: s
           <View style={styles.fieldStack}>
             <Text style={styles.fieldValue}>{assessorName}</Text>
           </View>
-          <FieldStack label="Registration" value={registrationLine} />
-          <FieldStack label="Practice" value={TEXLEX_SIGNATURE.practice} />
+          <FieldStack compact label="Registration" value={registrationLine} />
+          <FieldStack compact label="Practice" value={TEXLEX_SIGNATURE.practice} />
           {assessmentDate !== "Not provided" ? (
-            <FieldStack label="Date of assessment" value={assessmentDate} />
+            <FieldStack compact label="Date of assessment" value={assessmentDate} />
           ) : null}
           {reportDate !== "Not provided" ? (
-            <FieldStack label="Date of report" value={reportDate} />
+            <FieldStack compact label="Date of report" value={reportDate} />
           ) : null}
         </View>
       </View>
 
-      <HorizontalRule spacing={18} />
+      <HorizontalRule spacing={12} />
 
       <MetadataStrip
         referringPractitioner={referringPractitioner}

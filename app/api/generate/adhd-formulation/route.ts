@@ -11,7 +11,7 @@ import {
   type CollateralPdfDocumentInput,
 } from "@/lib/collateral/collateral-pdf-message";
 
-const FORMULATION_MAX_OUTPUT_TOKENS = 4096;
+const FORMULATION_MAX_OUTPUT_TOKENS = 1000;
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -51,6 +51,7 @@ type AdhdFormulationRequestBody = {
     category?: string;
     data: string;
   }>;
+  collateralSummary?: string;
 };
 
 type CriticApiResponse = {
@@ -167,7 +168,7 @@ function formatClinicianLockBlock(lock: ClinicianLock | undefined): string {
     "- Pathway status is not part of this section. Do not describe the assessment as consensus based, preliminary, or subject to ratification.",
     "- Render the clinician's judgement only; do not substitute monitoring, caution, or recommendation language the clinician did not enter.",
     "- Do not invent recommendation items, assessment batteries, or timelines in the formulation.",
-    "- Uploaded PDFs are collateral only: quote scores that appear in them, but do not use them to override the clinician lock.",
+    "- Uploaded PDFs inform one collateral sentence in the formulation. Do not quote scores or transcribe forms. Do not use them to override the clinician lock.",
     "- If documents conflict with the lock, note the discrepancy for reconciliation; the lock remains the stated position.",
     "- Represent legible scale content accurately; do not claim partial illegibility when scores are readable.",
   ].join("\n");
@@ -240,14 +241,19 @@ export async function POST(req: NextRequest) {
     const pdfs = normalisePdfDocuments(body.collateralPdfDocuments);
     const lockBlock = formatClinicianLockBlock(body.clinicianLock);
     const notes = typeof body.rawNotes === "string" ? body.rawNotes.trim().slice(0, 12000) : "";
+    const collateralSummary =
+      typeof body.collateralSummary === "string" ? body.collateralSummary.trim().slice(0, 6000) : "";
     const promptText = [
       lockBlock,
       notes
         ? `RAW CLINICAL NOTES\nThese notes are the clinical record. Write from them. Do not invent beyond them and the clinician lock.\n\n${notes}`
         : "",
+      collateralSummary
+        ? `COLLATERAL SUMMARY (already written as its own section)\nUse this only so that one clinical sentence stays accurate. Do not restate scores, informants, or the analysis.\n\n${collateralSummary}`
+        : "",
       body.prompt,
       pdfs.length
-        ? "Attached collateral PDFs may be quoted briefly for scores and form content that actually appear in them. Integrate those findings into the clinical reasoning once; do not walk through scale clusters. They must not override the clinician lock on Young DIVA-5, criterion counts, presentation, age, year level, or school. Do not invent teacher names or other identifiers not clearly present in the documents or notes."
+        ? "Attached collateral PDFs are the source behind the collateral summary. Do not transcribe them into the formulation. One clinical sentence on whether they converge, fall short, or diverge. They must not override the clinician lock on Young DIVA-5, criterion counts, presentation, age, year level, or school. Do not invent teacher names or other identifiers not clearly present in the documents or notes."
         : "",
     ]
       .filter(Boolean)

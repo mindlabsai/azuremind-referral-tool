@@ -251,7 +251,13 @@ export default function ReferralInboxPage() {
     const hasEmail = Boolean(row.parent_email?.trim());
     const hasMobile = Boolean(row.parent_mobile?.trim());
     setContactChannel(hasEmail && hasMobile ? "email+sms" : hasEmail ? "email" : hasMobile ? "sms" : "email+sms");
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    const canSendNow =
+      (row.dashboard_status === "ready_for_contact" || row.dashboard_status === "contact_attempted") &&
+      !needsExceptionReview(row);
+    window.setTimeout(() => {
+      const target = canSendNow ? document.getElementById("booking-send") : null;
+      (target ?? document.documentElement).scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 40);
   }
 
   function closeCase() {
@@ -654,6 +660,156 @@ export default function ReferralInboxPage() {
               </button>
             </div>
 
+            {!exceptionMode &&
+            (activeCase.dashboard_status === "ready_for_contact" ||
+              activeCase.dashboard_status === "contact_attempted") &&
+            !activeCase.patient_identity_conflict ? (
+              <div
+                id="booking-send"
+                style={{
+                  marginTop: 18,
+                  border: "1px solid #3d8f62",
+                  borderRadius: 12,
+                  padding: 16,
+                  background: "#122233",
+                }}
+              >
+                <p style={{ margin: 0, fontWeight: 650, fontSize: 18 }}>Send to the parent</p>
+                <p style={{ margin: "6px 0 0", color: "#d7e6f5", fontSize: 14, lineHeight: 1.45 }}>
+                  {liveComms || readiness?.liveComms
+                    ? "This emails and texts the parent on the address below."
+                    : "Real send is off. Simulate send does not email or text the parent. Preview messages only shows the letter."}
+                </p>
+
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+                    gap: 10,
+                    marginTop: 14,
+                  }}
+                >
+                  {(
+                    [
+                      ["parentFirst", "Parent first name"],
+                      ["parentLast", "Parent last name"],
+                      ["parentEmail", "Parent email"],
+                      ["parentMobile", "Parent mobile"],
+                      ["assessmentType", "Assessment"],
+                      ["referrerName", "Referring GP"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key} style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                      <span style={{ color: "#9eb4c8" }}>{label}</span>
+                      <input
+                        value={draft[key]}
+                        onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
+                        style={inputStyle}
+                      />
+                    </label>
+                  ))}
+                </div>
+
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 14, alignItems: "center" }}>
+                  <label style={{ fontSize: 13, color: "#d7e6f5" }}>
+                    Channel{" "}
+                    <select
+                      value={contactChannel}
+                      onChange={(e) => setContactChannel(e.target.value as ContactChannel)}
+                      style={{ ...selectStyle, marginLeft: 6 }}
+                    >
+                      <option value="email+sms">Email + SMS</option>
+                      <option value="email">Email only</option>
+                      <option value="sms">SMS only</option>
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={busyId === activeCase.id}
+                    onClick={() => void runContact("preview")}
+                    style={actionBtnStyle}
+                  >
+                    Preview messages
+                  </button>
+                  {!(liveComms || readiness?.liveComms) ? (
+                    <button
+                      type="button"
+                      disabled={
+                        busyId === activeCase.id ||
+                        Boolean(activeCase.sent_email && activeCase.sent_sms)
+                      }
+                      title="Rehearsal only. Does not email or text the parent."
+                      onClick={() => void runContact("simulate")}
+                      style={{ ...actionBtnStyle, background: "#3a4d2a", fontSize: 15, padding: "10px 16px" }}
+                    >
+                      Simulate send
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={
+                        busyId === activeCase.id ||
+                        Boolean(activeCase.sent_email && activeCase.sent_sms)
+                      }
+                      title="Email and text the parent"
+                      onClick={() => void runContact("live")}
+                      style={{ ...actionBtnStyle, background: "#2a5a40", fontSize: 15, padding: "10px 16px" }}
+                    >
+                      Send to parent
+                    </button>
+                  )}
+                  {activeCase.sent_email || activeCase.sent_sms ? (
+                    <span style={{ color: "#9dcea8", fontSize: 12 }}>
+                      Already sent:{" "}
+                      {[activeCase.sent_email ? "email" : null, activeCase.sent_sms ? "SMS" : null]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                  ) : null}
+                </div>
+
+                {contactNote ? (
+                  <p style={{ margin: "12px 0 0", color: "#d7e6f5", fontSize: 13 }}>{contactNote}</p>
+                ) : null}
+
+                {contactPreview ? (
+                  <div style={{ marginTop: 14 }}>
+                    <p style={{ margin: "0 0 6px", fontSize: 13, color: "#9eb4c8" }}>
+                      Subject: {contactPreview.subject}
+                    </p>
+                    <p
+                      style={{
+                        margin: "0 0 10px",
+                        padding: 10,
+                        borderRadius: 8,
+                        background: "#0f1f30",
+                        border: "1px solid #2c4560",
+                        fontSize: 13,
+                        whiteSpace: "pre-wrap",
+                      }}
+                    >
+                      {contactPreview.sms}
+                    </p>
+                    <iframe
+                      title="Booking email preview"
+                      srcDoc={contactPreview.emailHtml}
+                      style={{
+                        width: "100%",
+                        minHeight: 320,
+                        border: "1px solid #2c4560",
+                        borderRadius: 8,
+                        background: "#fff",
+                      }}
+                    />
+                  </div>
+                ) : null}
+              </div>
+            ) : exceptionMode ? (
+              <p style={{ margin: "14px 0 0", color: "#f0d9a8", fontSize: 14 }}>
+                This case is still in review. Use Approve → Ready for contact. Send to the parent appears after that.
+              </p>
+            ) : null}
+
             <div
               style={{
                 display: "grid",
@@ -892,149 +1048,6 @@ export default function ReferralInboxPage() {
               </>
             ) : (
               <>
-                {(activeCase.dashboard_status === "ready_for_contact" ||
-                  activeCase.dashboard_status === "contact_attempted") &&
-                !activeCase.patient_identity_conflict ? (
-                  <div
-                    style={{
-                      marginTop: 18,
-                      border: "1px solid #2c4560",
-                      borderRadius: 12,
-                      padding: 16,
-                      background: "#122233",
-                    }}
-                  >
-                    <p style={{ margin: 0, fontWeight: 600, fontSize: 15 }}>Booking correspondence</p>
-                    <p style={{ margin: "6px 0 0", color: "#8eabc4", fontSize: 13, lineHeight: 1.4 }}>
-                      Uses the existing Azure Mind booking templates, filled from this intake case.
-                      No second upload or re-extraction.
-                    </p>
-
-                    <div
-                      style={{
-                        display: "grid",
-                        gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-                        gap: 10,
-                        marginTop: 14,
-                      }}
-                    >
-                      {(
-                        [
-                          ["parentFirst", "Parent first name"],
-                          ["parentLast", "Parent last name"],
-                          ["parentEmail", "Parent email"],
-                          ["parentMobile", "Parent mobile"],
-                          ["assessmentType", "Assessment"],
-                          ["referrerName", "Referring GP"],
-                        ] as const
-                      ).map(([key, label]) => (
-                        <label key={key} style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-                          <span style={{ color: "#9eb4c8" }}>{label}</span>
-                          <input
-                            value={draft[key]}
-                            onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
-                            style={inputStyle}
-                          />
-                        </label>
-                      ))}
-                    </div>
-
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 14, alignItems: "center" }}>
-                      <label style={{ fontSize: 12, color: "#9eb4c8" }}>
-                        Channel{" "}
-                        <select
-                          value={contactChannel}
-                          onChange={(e) => setContactChannel(e.target.value as ContactChannel)}
-                          style={{ ...selectStyle, marginLeft: 6 }}
-                        >
-                          <option value="email+sms">Email + SMS</option>
-                          <option value="email">Email only</option>
-                          <option value="sms">SMS only</option>
-                        </select>
-                      </label>
-                      <button
-                        type="button"
-                        disabled={busyId === activeCase.id}
-                        onClick={() => void runContact("preview")}
-                        style={actionBtnStyle}
-                      >
-                        Preview messages
-                      </button>
-                      {!(liveComms || readiness?.liveComms) ? (
-                        <button
-                          type="button"
-                          disabled={
-                            busyId === activeCase.id ||
-                            Boolean(activeCase.sent_email && activeCase.sent_sms)
-                          }
-                          title="Audit-only rehearsal — does not change status, Cliniko, or block a later real send"
-                          onClick={() => void runContact("simulate")}
-                          style={{ ...actionBtnStyle, background: "#3a4d2a" }}
-                        >
-                          Simulate send
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={
-                            busyId === activeCase.id ||
-                            Boolean(activeCase.sent_email && activeCase.sent_sms)
-                          }
-                          title="Send via existing messaging integration"
-                          onClick={() => void runContact("live")}
-                          style={{ ...actionBtnStyle, background: "#2a5a40" }}
-                        >
-                          Send messages
-                        </button>
-                      )}
-                      {activeCase.sent_email || activeCase.sent_sms ? (
-                        <span style={{ color: "#9dcea8", fontSize: 12 }}>
-                          Already sent:{" "}
-                          {[activeCase.sent_email ? "email" : null, activeCase.sent_sms ? "SMS" : null]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </span>
-                      ) : null}
-                    </div>
-
-                    {contactNote ? (
-                      <p style={{ margin: "12px 0 0", color: "#d7e6f5", fontSize: 13 }}>{contactNote}</p>
-                    ) : null}
-
-                    {contactPreview ? (
-                      <div style={{ marginTop: 14 }}>
-                        <p style={{ margin: "0 0 6px", fontSize: 13, color: "#9eb4c8" }}>
-                          Subject: {contactPreview.subject}
-                        </p>
-                        <p
-                          style={{
-                            margin: "0 0 10px",
-                            padding: 10,
-                            borderRadius: 8,
-                            background: "#0f1f30",
-                            border: "1px solid #2c4560",
-                            fontSize: 13,
-                            whiteSpace: "pre-wrap",
-                          }}
-                        >
-                          {contactPreview.sms}
-                        </p>
-                        <iframe
-                          title="Booking email preview"
-                          srcDoc={contactPreview.emailHtml}
-                          style={{
-                            width: "100%",
-                            minHeight: 320,
-                            border: "1px solid #2c4560",
-                            borderRadius: 8,
-                            background: "#fff",
-                          }}
-                        />
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 18 }}>
                   {activeCase.dashboard_status === "ready_for_contact" ||
                   activeCase.dashboard_status === "contact_attempted" ? (
@@ -1196,10 +1209,10 @@ export default function ReferralInboxPage() {
                             ) : row.dashboard_status === "ready_for_contact" ? (
                               <button
                                 type="button"
-                                style={{ ...actionBtnStyle, background: "#2a5a40" }}
+                                style={{ ...actionBtnStyle, background: "#2a5a40", fontSize: 14, padding: "10px 14px" }}
                                 onClick={() => openCase(row)}
                               >
-                                Open & send
+                                Send
                               </button>
                             ) : row.dashboard_status === "contact_attempted" ? (
                               <button
