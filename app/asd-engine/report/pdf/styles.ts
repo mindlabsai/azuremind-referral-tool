@@ -4,7 +4,7 @@ import { BRAND, BRAND_LIGHT, INK, LEGEND_BG, MUTED, RULE, SUBTLE } from "./token
 export const styles = StyleSheet.create({
   page: {
     paddingTop: 50,
-    paddingBottom: 50,
+    paddingBottom: 52,
     paddingLeft: 60,
     paddingRight: 60,
     /* Standard PDF font only — avoids remote Inter + fontkit subset bugs that produce
@@ -12,6 +12,17 @@ export const styles = StyleSheet.create({
     fontFamily: "Helvetica",
     fontSize: 10,
     lineHeight: 1.5,
+    color: INK,
+  },
+  /* Cover must stay A4. A full client block plus context and consent needs tighter rhythm. */
+  coverPage: {
+    paddingTop: 40,
+    paddingBottom: 48,
+    paddingLeft: 60,
+    paddingRight: 60,
+    fontFamily: "Helvetica",
+    fontSize: 10,
+    lineHeight: 1.35,
     color: INK,
   },
   body: {
@@ -25,6 +36,13 @@ export const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: 400,
     lineHeight: 1.5,
+    color: INK,
+    textAlign: "left",
+  },
+  coverBody: {
+    fontSize: 10,
+    fontWeight: 400,
+    lineHeight: 1.35,
     color: INK,
     textAlign: "left",
   },
@@ -153,16 +171,18 @@ export const styles = StyleSheet.create({
   },
   criterionHeadingRow: {
     flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "center",
+    flexWrap: "nowrap",
+    alignItems: "flex-start",
     marginTop: 14,
     marginBottom: 6,
   },
   criterionTitle: {
+    flex: 1,
     fontSize: 11,
     fontFamily: "Helvetica-Bold",
     fontWeight: 700,
     color: BRAND,
+    marginRight: 8,
   },
   ratingPill: {
     backgroundColor: BRAND_LIGHT,
@@ -217,38 +237,41 @@ export const styles = StyleSheet.create({
     color: INK,
     lineHeight: 1.45,
   },
-  footerWrap: {
+  /* A4 is 841.89pt. `bottom` is recomputed against the unsplit flow and only
+     the last page keeps it. A fixed top paints the footer on every page. */
+  footerRule: {
     position: "absolute",
     left: 60,
     right: 60,
-    bottom: 24,
-  },
-  footerRule: {
+    top: 798,
     borderTopWidth: 0.5,
     borderTopColor: RULE,
-    marginBottom: 6,
-  },
-  footerRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
   },
   footerLeft: {
-    flex: 1,
+    position: "absolute",
+    left: 60,
+    top: 804,
+    width: 150,
     fontSize: 8,
     fontFamily: "Helvetica-Bold",
     fontWeight: 700,
     color: MUTED,
   },
   footerCenter: {
-    flex: 1,
+    position: "absolute",
+    left: 180,
+    right: 180,
+    top: 804,
     fontSize: 8,
     fontWeight: 400,
     color: MUTED,
     textAlign: "center",
   },
   footerRight: {
-    flex: 1,
+    position: "absolute",
+    right: 60,
+    top: 804,
+    width: 120,
     fontSize: 8,
     fontWeight: 400,
     color: SUBTLE,

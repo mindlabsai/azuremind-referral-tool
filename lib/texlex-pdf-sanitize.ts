@@ -65,6 +65,21 @@ export function stripScientificNotationGarbageFromText(input: string, fieldPath?
   );
 }
 
+/**
+ * Collateral and other sections sometimes come back with markdown emphasis.
+ * The report is plain prose, so those markers must not reach the page or the PDF.
+ */
+export function stripMarkdownAsterisks(text: string): string {
+  let out = text.replace(/\r\n/g, "\n");
+  out = out.replace(/\*\*([^*\n]+)\*\*/g, "$1");
+  out = out.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/gm, "$1$2");
+  out = out.replace(/^[ \t]*\*[ \t]+/gm, "");
+  out = out.replace(/\*/g, "");
+  out = out.replace(/[ \t]{2,}/g, " ");
+  out = out.replace(/[ \t]+\n/g, "\n");
+  return out;
+}
+
 function sanitiseStringForPdf(value: string, path: string): string {
   let s = value;
   if (/(?:^|\s)(?:NaN|Infinity|-Infinity)(?:\s|$)/.test(s)) {
@@ -77,6 +92,7 @@ function sanitiseStringForPdf(value: string, path: string): string {
       .trim();
   }
   s = stripScientificNotationGarbageFromText(s, path);
+  s = stripMarkdownAsterisks(s);
   return s;
 }
 
@@ -251,9 +267,9 @@ const PROFESSIONAL_TITLES: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bgp\b/g, "GP"],
 ];
 
-/** Report prose after generation: no dashes, professional titles capitalised. */
+/** Report prose after generation: no dashes, no markdown asterisks, professional titles capitalised. */
 export function polishReportProse(text: unknown): string {
-  let out = stripDashes(text);
+  let out = stripMarkdownAsterisks(stripDashes(text));
   for (const [pattern, title] of PROFESSIONAL_TITLES) {
     out = out.replace(pattern, title);
   }

@@ -1,4 +1,5 @@
 import { Document, Page, Text, View } from "@react-pdf/renderer";
+import "@/app/asd-engine/report/pdf/fonts";
 import { ProseParagraphs } from "@/app/asd-engine/report/pdf/components/ProseParagraphs";
 import { SectionHeading } from "@/app/asd-engine/report/pdf/components/SectionHeading";
 import { CollateralSummary } from "@/app/asd-engine/report/pdf/sections/CollateralSummary";
@@ -55,15 +56,15 @@ export function AdhdPdfDocument({ draft, logoSrc, signatureSrc }: AdhdPdfDocumen
 
   return (
     <Document>
-      <Page size="A4" wrap={false} style={styles.page}>
+      <Page size="A4" style={styles.coverPage}>
         <AdhdHeader draft={draft} logoSrc={logoSrc} />
         <View>
-          <SectionHeading title="Assessment context" />
-          <ProseParagraphs text={assessmentContextText(draft)} variant="boilerplate" />
+          <SectionHeading title="Assessment context" compact />
+          <ProseParagraphs text={assessmentContextText(draft)} variant="cover" />
         </View>
+        <Footer />
       </Page>
       <Page size="A4" wrap style={styles.page}>
-        <Footer />
         {showPresenting ? <PresentingConcerns content={draft.presentingConcerns} /> : null}
         {showBackground ? <AdhdBackground background={draft.background} /> : null}
         {showCollateral ? <CollateralSummary content={draft.collateralSummary} /> : null}
@@ -76,6 +77,7 @@ export function AdhdPdfDocument({ draft, logoSrc, signatureSrc }: AdhdPdfDocumen
           {showLimitations ? <Limitations content={draft.limitationsText} /> : null}
           <Signature signatureSrc={signatureSrc} />
         </View>
+        <Footer />
         {!showPresenting &&
         !showBackground &&
         !showCollateral &&

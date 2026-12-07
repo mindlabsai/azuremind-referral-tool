@@ -21,8 +21,8 @@ export function CriterionBlock({
 
   return (
     <View>
-      <View style={styles.criterionHeadingRow}>
-        <Text style={[styles.criterionTitle, { marginRight: 8 }]}>{meta.title}</Text>
+      <View style={styles.criterionHeadingRow} wrap={false} minPresenceAhead={36}>
+        <Text style={styles.criterionTitle}>{meta.title}</Text>
         {pillRating !== null ? <RatingPill rating={pillRating} /> : null}
       </View>
       <Text style={styles.criterionDescription}>{meta.description}</Text>

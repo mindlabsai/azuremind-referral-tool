@@ -8,6 +8,8 @@ const {
   normalizeCriterionState,
   sanitiseForPdf,
   stripScientificNotationGarbageFromText,
+  stripMarkdownAsterisks,
+  polishReportProse,
 } = require("../lib/texlex-pdf-sanitize.ts");
 
 assert.equal(sanitiseExtractedNumber("42"), 42);
@@ -80,6 +82,22 @@ for (const w of ["pathology", "her strategies", "Vegemite", "during"]) {
   const s = `before ${w} after`;
   assert.equal(stripScientificNotationGarbageFromText(s, "words"), s);
 }
+
+const collateralWithMarkers =
+  "The **ASRS** parent form showed elevations.\n\n* Teacher ratings diverged in behavioural flexibility.";
+assert.equal(
+  stripMarkdownAsterisks(collateralWithMarkers),
+  "The ASRS parent form showed elevations.\n\nTeacher ratings diverged in behavioural flexibility."
+);
+assert.equal(
+  polishReportProse("Scores were *elevated* on the **Conners**."),
+  "Scores were elevated on the Conners."
+);
+assert.equal(
+  sanitiseForPdf({ collateralSummary: "The **ASRS** was elevated." }).collateralSummary,
+  "The ASRS was elevated."
+);
+assert.equal(stripMarkdownAsterisks(prosePass10w2), prosePass10w2);
 
 console.warn = originalWarn;
 console.log("texlex-pdf-sanitize tests passed");

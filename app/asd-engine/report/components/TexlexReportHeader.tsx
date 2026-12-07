@@ -376,7 +376,7 @@ export function TexlexReportHeader({
                 disabled={pdfDownloading}
                 title={
                   sendUnlocked
-                    ? "Send the letter. The report file is saved after it goes."
+                    ? "Send the letter with the report PDF attached."
                     : "Review still has required items. The letter can still be sent."
                 }
                 onClick={onOpenSend}

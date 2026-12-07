@@ -8,10 +8,10 @@ export function AssessmentContext({ modalityLead = "" }: { modalityLead?: string
   const text = lead ? `${lead}\n\n${TEXLEX_ASSESSMENT_CONTEXT}` : TEXLEX_ASSESSMENT_CONTEXT;
   return (
     <View>
-      <SectionHeading title="Assessment context" />
-      <ProseParagraphs text={text} variant="boilerplate" />
-      <SectionHeading title="Consent and use of report" />
-      <ProseParagraphs text={TEXLEX_CONSENT} variant="boilerplate" />
+      <SectionHeading title="Assessment context" compact />
+      <ProseParagraphs text={text} variant="cover" />
+      <SectionHeading title="Consent and use of report" compact />
+      <ProseParagraphs text={TEXLEX_CONSENT} variant="cover" />
     </View>
   );
 }

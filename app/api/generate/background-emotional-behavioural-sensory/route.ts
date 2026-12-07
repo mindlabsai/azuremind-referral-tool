@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { anthropic, MODELS } from "@/lib/anthropic-client";
+import { adhdNarrativeLength, isAdhdPathway } from "@/lib/prompts/adhd-length";
 import {
   BACKGROUND_EMOTIONAL_BEHAVIOURAL_SENSORY_SYSTEM_PROMPT,
   buildBackgroundUserPrompt,
@@ -11,7 +12,7 @@ export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json()) as BackgroundVariables;
+    const body = (await req.json()) as BackgroundVariables & { pathway?: string };
 
     if (!body.rawNotes || body.rawNotes.trim().length < 20) {
       return new Response(
@@ -27,11 +28,14 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const userPrompt = buildBackgroundUserPrompt(body, "Emotional, Behavioural, and Sensory");
+    const adhd = isAdhdPathway(body) ? adhdNarrativeLength("emotional") : null;
+    const userPrompt = adhd
+      ? `${buildBackgroundUserPrompt(body, "Emotional, Behavioural, and Sensory")}\n\n${adhd.text}`
+      : buildBackgroundUserPrompt(body, "Emotional, Behavioural, and Sensory");
 
     const stream = await anthropic.messages.create({
       model: MODELS.OPUS,
-      max_tokens: 2048,
+      max_tokens: adhd?.tokens ?? 2048,
       stream: true,
       system: [
         {

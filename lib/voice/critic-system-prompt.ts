@@ -41,6 +41,13 @@ ABSOLUTE CONSTRAINTS — DO NOT VIOLATE
    - The diagnostic conclusion belongs in the Formulation. This holds whatever diagnosticConclusion says in caseContext.
    - Aim for about half a page when there are two or three documents. If a sentence does not change the analysis, delete it.
 
+9. FORMULATION — COLLATERAL IS ONE REFERENCE
+
+   When sectionType is 'formulation', this overrides rule 3 for a restated collateral account only.
+   The collateral summary is a separate section. Keep one senior-clinician sentence on it, or two if a material divergence changes the reading.
+   Delete scores, percentiles, subscale lists, and informant-by-informant restatements. Do not add them back from the raw notes.
+   Keep the clinical bearing: converges, sits below the concern, or diverges in one named way.
+
 VOICE REWRITE PATTERNS
 
 1. VERB DISCIPLINE
