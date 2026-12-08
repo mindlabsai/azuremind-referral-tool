@@ -183,7 +183,7 @@ export function TexlexSendPanel({
     if (addressesTouched) return;
     const referrerName = referringSpecialist?.name?.trim().toLowerCase() ?? "";
     const savedReferrer = directory.find(
-      (doctor) => referrerName && doctor.name.trim().toLowerCase() === referrerName && doctor.email.trim()
+      (doctor) => referrerName && doctor.name.trim().toLowerCase() === referrerName && doctor.email?.trim()
     );
     setToByChoice((current) => ({
       ...current,
@@ -205,7 +205,7 @@ export function TexlexSendPanel({
     const email = referringSpecialist?.email?.trim() ?? "";
     if (!name && !email) return null;
     const saved = directory.find(
-      (doctor) => doctor.name.trim().toLowerCase() === name.toLowerCase() && doctor.email.trim()
+      (doctor) => doctor.name.trim().toLowerCase() === name.toLowerCase() && doctor.email?.trim()
     );
     return {
       id: REFERRER_ID,
