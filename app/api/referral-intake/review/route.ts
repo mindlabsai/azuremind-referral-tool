@@ -7,7 +7,7 @@ import {
 import { assertStaffClinicAccess } from "@/lib/referral-intake/staff-access";
 import { referralIntakeSupabase } from "@/lib/referral-intake/supabase-admin";
 import type { ReferralDashboardStatus } from "@/lib/referral-intake/types";
-import { createClient } from "@/lib/supabase/server";
+import { getRequestStaffUser } from "@/lib/auth/local-open";
 
 export const runtime = "nodejs";
 
@@ -16,10 +16,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ success: false, error: "intake_disabled" }, { status: 403 });
   }
 
-  const userClient = await createClient();
-  const {
-    data: { user },
-  } = await userClient.auth.getUser();
+  const user = await getRequestStaffUser();
   if (!user) {
     return NextResponse.json({ success: false, error: "Unauthorised" }, { status: 401 });
   }

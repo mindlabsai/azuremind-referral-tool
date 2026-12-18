@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { localPasswordBypass } from "@/lib/auth/local-open";
 import { isAdminAllowedPath, isAdminStaffEmail } from "@/lib/auth/staff-accounts";
 
 function isPublicPath(pathname: string): boolean {
@@ -17,6 +18,17 @@ function isPublicPath(pathname: string): boolean {
 }
 
 export async function updateSession(request: NextRequest) {
+  if (localPasswordBypass()) {
+    const pathname = request.nextUrl.pathname;
+    if (pathname === "/login" || pathname.startsWith("/login/")) {
+      const url = request.nextUrl.clone();
+      url.pathname = "/";
+      url.search = "";
+      return NextResponse.redirect(url);
+    }
+    return NextResponse.next({ request });
+  }
+
   let supabaseResponse = NextResponse.next({
     request,
   });

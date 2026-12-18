@@ -4,6 +4,7 @@ import {
   type AuditorCaseRow,
 } from "@/lib/texlex-auditor-case-list";
 import type { TexlexEngineId } from "@/lib/texlex-report-state";
+import { getRequestStaffUser } from "@/lib/auth/local-open";
 import { createClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
@@ -25,13 +26,11 @@ function patientIdFromRowKey(engine: TexlexEngineId, patientId: string): string 
 /** List cloud drafts as auditor case-list rows (no name filter). */
 export async function GET(req: NextRequest) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const user = await getRequestStaffUser();
     if (!user) {
       return Response.json({ success: false, error: "Unauthorised" }, { status: 401 });
     }
+    const supabase = await createClient();
 
     const url = new URL(req.url);
     const engine = url.searchParams.get("engine");
