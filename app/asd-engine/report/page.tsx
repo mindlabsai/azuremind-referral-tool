@@ -151,8 +151,7 @@ import {
   FUNCTIONAL_IMPACT_RENDER_FALLBACK,
   isInsufficientEvidenceNarrative,
   isTexlexSubsectionEmpty,
-  deliverPdfBlob,
-  openPdfViewerSlot,
+  downloadBlob,
   resolveFunctionalImpactDisplay,
   safeFilenamePart,
   safePdfFilename,
@@ -4144,22 +4143,23 @@ export default function TexlexReportPage() {
 
   const handleDownloadOnly = useCallback(async () => {
     if (pdfBusyMode !== null) return;
-    // Must open before any await or popup blockers kill the tab.
-    const viewer = openPdfViewerSlot();
     setPdfBusyMode("only");
     setClinikoSyncNotice(null);
+    setPdfPreviewOpen(true);
+    setPdfPreviewError(null);
     try {
       const { blob, filename } = await buildAsdPdfBlob();
-      deliverPdfBlob(blob, filename, viewer);
+      downloadBlob(blob, filename);
+      const url = URL.createObjectURL(blob);
       setPdfPreviewFilename(filename);
+      setPdfPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return url;
+      });
       setClinikoSyncNotice(`Downloaded — not saved to ${practiceLabel(cliniko?.source)}.`);
     } catch (error) {
-      try {
-        viewer?.close();
-      } catch {
-        /* ignore */
-      }
       console.error("Texlex PDF export failed:", error);
+      setPdfPreviewError("Could not prepare the PDF. Please try again.");
       window.alert("Could not prepare the PDF. Please try again.");
     } finally {
       setPdfBusyMode(null);
@@ -4728,9 +4728,10 @@ export default function TexlexReportPage() {
 
   const handleDownloadAndSave = useCallback(async () => {
     if (pdfBusyMode !== null) return;
-    const viewer = openPdfViewerSlot();
     setPdfBusyMode("save");
     setClinikoSyncNotice(null);
+    setPdfPreviewOpen(true);
+    setPdfPreviewError(null);
     if (cliniko?.patientId && cliniko.syncEnabled && cliniko.source !== "halaxy") {
       setClinikoSyncInProgress(true);
       try {
@@ -4779,8 +4780,13 @@ export default function TexlexReportPage() {
     }
     try {
       const { blob, filename } = await buildAsdPdfBlob();
-      deliverPdfBlob(blob, filename, viewer);
+      downloadBlob(blob, filename);
+      const previewUrl = URL.createObjectURL(blob);
       setPdfPreviewFilename(filename);
+      setPdfPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return previewUrl;
+      });
       const finalisePatientId = cliniko?.patientId;
       let clinikoFileOk = !finalisePatientId;
       if (finalisePatientId) {
@@ -4842,12 +4848,8 @@ export default function TexlexReportPage() {
         document.getElementById("texlex-send")?.scrollIntoView({ behavior: "smooth", block: "start" });
       }, 250);
     } catch (error) {
-      try {
-        viewer?.close();
-      } catch {
-        /* ignore */
-      }
       console.error("Texlex PDF export failed:", error);
+      setPdfPreviewError("Could not prepare the PDF. Please try again.");
       window.alert("Could not prepare the PDF. Please try again.");
     } finally {
       setPdfBusyMode(null);
@@ -6563,7 +6565,7 @@ export default function TexlexReportPage() {
       />
       <TexlexPdfPreviewPane
         open={pdfPreviewOpen}
-        busy={pdfBusyMode === "preview"}
+        busy={pdfBusyMode === "preview" || pdfBusyMode === "only" || pdfBusyMode === "save"}
         blobUrl={pdfPreviewUrl}
         error={pdfPreviewError}
         title={`${patientDetails.clientName.trim() || "Client"} · ASD report`}

@@ -2201,9 +2201,16 @@ export default function AdhdReportPage() {
   const downloadOnly = useCallback(async () => {
     if (pdfBusyMode !== null) return;
     setPdfBusyMode("only");
+    setPdfPreviewOpen(true);
+    setPdfPreviewError(null);
     try {
       const { blob, filename } = await buildAdhdPdfBlob();
       triggerPdfDownload(blob, filename);
+      const url = URL.createObjectURL(blob);
+      setPdfPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return url;
+      });
       setClinikoNotice(`Downloaded — not saved to ${practiceLabel(cliniko?.source)}.`);
     } catch (error) {
       console.error("ADHD PDF export failed:", error);
@@ -2227,9 +2234,16 @@ export default function AdhdReportPage() {
       return;
     }
     setPdfBusyMode("save");
+    setPdfPreviewOpen(true);
+    setPdfPreviewError(null);
     try {
       const { blob, filename } = await buildAdhdPdfBlob();
       triggerPdfDownload(blob, filename);
+      const previewUrl = URL.createObjectURL(blob);
+      setPdfPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return previewUrl;
+      });
 
       // Mirror ASD Download finalise: same PDF bytes → base64 → /api/cliniko/files
       const finalisePatientId = cliniko?.patientId;
@@ -3843,7 +3857,7 @@ export default function AdhdReportPage() {
       />
       <TexlexPdfPreviewPane
         open={pdfPreviewOpen}
-        busy={pdfBusyMode === "preview"}
+        busy={pdfBusyMode === "preview" || pdfBusyMode === "only" || pdfBusyMode === "save"}
         blobUrl={pdfPreviewUrl}
         error={pdfPreviewError}
         title={`${patientDetails.clientName.trim() || "Client"} · ADHD report`}

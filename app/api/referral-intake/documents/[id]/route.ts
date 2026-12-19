@@ -3,7 +3,7 @@ import { referralDocumentSignedUrlTtlSeconds } from "@/lib/referral-intake/confi
 import { createReferralDocumentSignedUrl } from "@/lib/referral-intake/document-store";
 import { ensureStaffClinicAccess } from "@/lib/referral-intake/staff-access";
 import { referralIntakeSupabase } from "@/lib/referral-intake/supabase-admin";
-import { createClient } from "@/lib/supabase/server";
+import { getRequestStaffUser } from "@/lib/auth/local-open";
 
 export const runtime = "nodejs";
 
@@ -20,10 +20,7 @@ export async function GET(
     return NextResponse.json({ success: false, error: "Missing document id" }, { status: 400 });
   }
 
-  const userClient = await createClient();
-  const {
-    data: { user },
-  } = await userClient.auth.getUser();
+  const user = await getRequestStaffUser();
   if (!user) {
     return NextResponse.json({ success: false, error: "Unauthorised" }, { status: 401 });
   }

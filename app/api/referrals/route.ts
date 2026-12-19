@@ -1,4 +1,5 @@
 import { clinikoFindOrCreatePatient, clinikoUpdateCustomFields } from "@/lib/cliniko";
+import { getRequestStaffUser } from "@/lib/auth/local-open";
 import { createClient } from "@/lib/supabase/server";
 
 async function resolveClinicIdForUser(
@@ -34,13 +35,11 @@ async function resolveClinicIdForUser(
 
 export async function GET() {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const user = await getRequestStaffUser();
     if (!user) {
       return Response.json({ success: false, error: "Unauthorised" }, { status: 401 });
     }
+    const supabase = await createClient();
 
     const { data, error } = await supabase
       .from("referrals")
@@ -64,13 +63,11 @@ export async function GET() {
 
 export async function POST(req: Request) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const user = await getRequestStaffUser();
     if (!user) {
       return Response.json({ success: false, error: "Unauthorised" }, { status: 401 });
     }
+    const supabase = await createClient();
 
     const body = await req.json();
     const createdAt = new Date();

@@ -4,7 +4,7 @@ import { listInboxReferrals } from "@/lib/referral-intake/inbox-query";
 import { assertStaffClinicAccess, userClinicIds } from "@/lib/referral-intake/staff-access";
 import { dashboardLabel } from "@/lib/referral-intake/status";
 import { referralIntakeSupabase } from "@/lib/referral-intake/supabase-admin";
-import { createClient } from "@/lib/supabase/server";
+import { getRequestStaffUser } from "@/lib/auth/local-open";
 
 export const runtime = "nodejs";
 
@@ -16,10 +16,7 @@ export async function GET(req: Request) {
     );
   }
 
-  const userClient = await createClient();
-  const {
-    data: { user },
-  } = await userClient.auth.getUser();
+  const user = await getRequestStaffUser();
   if (!user) {
     return NextResponse.json({ success: false, error: "Unauthorised" }, { status: 401 });
   }

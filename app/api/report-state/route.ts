@@ -1,14 +1,13 @@
+import { getRequestStaffUser } from "@/lib/auth/local-open";
 import { createClient } from "@/lib/supabase/server";
 
 export async function POST(req: Request) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const user = await getRequestStaffUser();
     if (!user) {
       return Response.json({ success: false, error: "Unauthorised" }, { status: 401 });
     }
+    const supabase = await createClient();
 
     const body = (await req.json()) as { patientId?: string; state?: unknown };
     if (!body.patientId || body.state == null) {
@@ -36,13 +35,11 @@ export async function POST(req: Request) {
 
 export async function GET(req: Request) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const user = await getRequestStaffUser();
     if (!user) {
       return Response.json({ success: false, error: "Unauthorised" }, { status: 401 });
     }
+    const supabase = await createClient();
 
     const patientId = new URL(req.url).searchParams.get("patientId");
     if (!patientId) {
