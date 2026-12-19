@@ -284,7 +284,20 @@ function asPdfBlob(blob: Blob): Blob {
  */
 export function openPdfViewerSlot(): Window | null {
   try {
-    return window.open("about:blank", "_blank");
+    const viewer = window.open("about:blank", "_blank");
+    if (!viewer) return null;
+    try {
+      viewer.document.title = "Preparing PDF";
+      viewer.document.body.style.margin = "0";
+      viewer.document.body.style.background = "#111";
+      viewer.document.body.style.color = "#f4f8fc";
+      viewer.document.body.style.font = "16px sans-serif";
+      viewer.document.body.style.padding = "24px";
+      viewer.document.body.textContent = "Preparing the report PDF…";
+    } catch {
+      /* Some browsers block writing into the new tab. The PDF is shown after it is built. */
+    }
+    return viewer;
   } catch {
     return null;
   }
@@ -312,6 +325,7 @@ export function downloadBlob(blob: Blob, filename: string): void {
   anchor.href = url;
   anchor.download = safeName;
   anchor.rel = "noopener";
+  anchor.target = "_self";
   anchor.type = "application/pdf";
   anchor.style.display = "none";
   document.body.appendChild(anchor);
@@ -340,38 +354,28 @@ export function deliverPdfBlob(
   // Separate object URLs so revoking the download URL does not blank the viewer tab.
   downloadBlob(pdfBlob, safeName);
 
-  if (viewer && !viewer.closed) {
-    const viewUrl = URL.createObjectURL(pdfBlob);
+  if (!viewer) return;
+  const viewUrl = URL.createObjectURL(pdfBlob);
+  try {
+    if (viewer.closed) {
+      URL.revokeObjectURL(viewUrl);
+      return;
+    }
+    // Navigate the tab opened on the click. Writing an iframe into that tab
+    // leaves about:blank when the browser blocks the opener from editing it.
+    viewer.location.replace(viewUrl);
     try {
-      // Prefer writing an embed into the gesture-opened tab — more reliable than
-      // location.replace(blob:) which some browsers leave stuck on about:blank.
-      const doc = viewer.document;
-      doc.open();
-      doc.write(
-        `<!doctype html><html><head><meta charset="utf-8"/><title>${safeName.replace(/[<>&"]/g, "")}</title>` +
-          `<style>html,body{margin:0;height:100%;background:#111}iframe,embed{border:0;width:100%;height:100%}</style></head><body>` +
-          `<iframe title="${safeName.replace(/[<>&"]/g, "")}" src="${viewUrl}" type="application/pdf"></iframe>` +
-          `</body></html>`
-      );
-      doc.close();
-      try {
-        viewer.document.title = safeName;
-      } catch {
-        /* ignore */
-      }
-      window.setTimeout(() => URL.revokeObjectURL(viewUrl), 10 * 60_000);
+      viewer.document.title = safeName;
     } catch {
-      try {
-        viewer.location.replace(viewUrl);
-        window.setTimeout(() => URL.revokeObjectURL(viewUrl), 10 * 60_000);
-      } catch {
-        URL.revokeObjectURL(viewUrl);
-        try {
-          viewer.close();
-        } catch {
-          /* ignore */
-        }
-      }
+      /* the blob tab may not expose its document */
+    }
+    window.setTimeout(() => URL.revokeObjectURL(viewUrl), 10 * 60_000);
+  } catch {
+    URL.revokeObjectURL(viewUrl);
+    try {
+      viewer.close();
+    } catch {
+      /* ignore */
     }
   }
 }
